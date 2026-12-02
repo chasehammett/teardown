@@ -1,0 +1,135 @@
+# Teardown
+
+Take a song apart so you can rebuild it yourself in Ableton Live.
+
+Drop in a track (or send one from YouTube, SoundCloud or Bandcamp with the browser extension) and Teardown gives you:
+
+- **Key** (with Camelot code and runner-up candidates), **tempo**, **time signature**
+- **Chords** for every bar, with Roman numerals, slash chords and a chart that follows playback
+- **Song form**: Intro / Verse / Chorus / Bridge / Outro with Ableton bar numbers
+- **Instruments**: which parts play in which section, tone and range
+- **Stems**: drums, bass, vocals, guitar, piano, other (Demucs `htdemucs_6s`)
+- **MIDI**: drums (mapped to a Drum Rack), bass, chords (voice-led), a bass guide, keys, guitar, synths, vocal melody
+- **Main drum groove** as a 16-step grid
+
+Everything is written as an **Ableton-ready kit**: the stems are padded so the first downbeat lands exactly on a bar line, and every MIDI file is on the same grid, so they line up the moment you drop them in.
+
+![Teardown](docs/screenshot.png)
+
+## Install
+
+You need Python 3.10+ and ffmpeg.
+
+```bash
+git clone <this repo> teardown && cd teardown
+./scripts/install.sh          # macOS / Linux
+# Windows: powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+Then:
+
+```bash
+source .venv/bin/activate
+teardown serve                # opens http://127.0.0.1:8765
+```
+
+The first analysis downloads the Demucs model (~80 MB). Apple Silicon uses the GPU (MPS) automatically, NVIDIA uses CUDA, otherwise CPU. A 4-minute song takes roughly 1-3 minutes on a recent Mac, longer on CPU-only machines. Stems are cached, so re-analyzing a song is fast.
+
+Docker (CPU only): `docker compose up --build`, library goes to `~/Music/Teardown`.
+
+## Getting songs in
+
+1. **Drag and drop** any audio file onto the app (mp3, wav, flac, m4a, ogg, aiff).
+2. **Paste a link** in the app: YouTube, YouTube Music, SoundCloud, Bandcamp, or a direct audio URL (uses yt-dlp).
+3. **Browser extension**: one click on the page you're listening to.
+4. **Command line**: `teardown analyze song.mp3` (add `--no-stems` for a fast rough pass).
+
+Spotify and Apple Music streams are DRM-protected and can't be captured. Use a file you own or a public link.
+
+### Browser extension (Chrome, Edge, Brave, Arc)
+
+1. Go to `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and pick the `extension/` folder.
+3. With `teardown serve` running, open a song page and click the Teardown icon, or right-click any page or link and choose **Tear down this song**.
+
+The popup shows live progress and opens the result when it's done. The extension only talks to your own machine (`127.0.0.1:8765`); change the address under Settings if you run it elsewhere.
+
+## Rebuilding in Ableton
+
+Each song lands in `~/Music/Teardown/<Song> - Teardown/` (also downloadable as one zip):
+
+```
+Song Map.md                     key, tempo, form, chord chart, groove, instruments
+analysis.json                   everything, machine-readable
+Audio/00 Reference Mix [112 BPM].wav
+Audio/01 Drums [112 BPM].wav     ...one per detected part
+MIDI/All Parts (quantized).mid   every part on its own track, 16th grid
+MIDI/All Parts (as played).mid   same, unquantized
+MIDI/01 Drums.mid  02 Bass.mid  03 Chords.mid ...
+```
+
+1. New Live Set at the song's BPM and time signature.
+2. Drag `All Parts (quantized).mid` into Arrangement View at bar 1. It's a Type 1 MIDI file, so Live creates one track per part. If Live asks to import tempo and time signature, say yes.
+3. Drag the `Audio` files to bar 1 (one per track) and **turn Warp off** on each clip. They're already padded to the grid.
+4. Drums are mapped C1 kick, D1 snare, F#1 hat, so a default Drum Rack plays them.
+5. Use the stems as a guide and mute each one as you replace it with your own sound.
+
+Songs that drift in tempo (live drummers) get a tempo map in the MIDI so the parts follow the original performance.
+
+## How it works
+
+| Step | Method |
+|---|---|
+| Stems | Demucs `htdemucs_6s` (falls back to a harmonic/percussive split without PyTorch) |
+| Tempo + beats | Tempo level from the full mix, exact tempo and phase by comb search on the drum stem, then a phase-locked tracker for drifting tempos, with beat positions snapped to the measured attack |
+| Downbeats + meter | Kick/bass onsets and harmonic change scored against each beat phase, 3/4 vs 4/4 |
+| Key | Krumhansl-Kessler profile + diatonic fit of the detected chords + opening/closing chord |
+| Chords | Beat-synchronous chroma (C3 and up, from non-bass stems) matched to 96 chord templates, bass stem for roots and inversions, HMM smoothing with a diatonic prior |
+| Form | 4-bar phrases compared by chord sequence, instrumentation and timbre, then grouped; repeats get the same letter and are named Verse/Chorus/etc. by repetition and energy |
+| Pitched MIDI | Spotify Basic Pitch (ONNX) per stem; bass and vocals made monophonic |
+| Drum MIDI | Onsets classified by how much each band rises at the hit (sub, snare crack, hats), then quantized; hats masked by a snare are filled only when the bar's hat pattern is otherwise unbroken |
+
+## Accuracy
+
+`tests/make_test_song.py` synthesizes songs with known answers and `tests/evaluate.py` scores a kit against them. Current results on 6 variants (112 BPM E minor; 128 BPM Bb major; 84 BPM F# minor; 96 BPM 3/4; 100 BPM with human tempo drift; 93.5 BPM C major), all passing:
+
+| Check | Result |
+|---|---|
+| Tempo, key, time signature | 6/6 |
+| First downbeat | within 10 ms (35 ms on the drifting song) |
+| Beats within 35 ms | ≥95% on every song |
+| Chords per bar | 40/40 on every song |
+| Section boundaries and names | 6/6 |
+| Drum hits found | ≥99%, no false hits |
+| Bass notes on the right pitch | ≥98% |
+
+```bash
+python tests/make_test_song.py /tmp/t.wav --bpm 93.5 --major --transpose -5
+teardown analyze /tmp/t.wav -o /tmp/out
+python tests/evaluate.py /tmp/t.truth.json "/tmp/out/t - Teardown"
+```
+
+Synthetic songs are cleaner than real mixes. On real recordings expect solid tempo, key, form and drums, usable bass lines, and chords that are right most of the time but may pick an extension (maj7, sus) the band didn't play. Dense guitars and pads transcribe as busy MIDI that you'll want to thin out. Treat the kit as a map to check by ear.
+
+## API
+
+`teardown serve` exposes a small local API (used by the UI and extension):
+
+| | |
+|---|---|
+| `GET /api/health` | engine availability |
+| `POST /api/jobs` | multipart `file` (+ `title`, `stems`) |
+| `POST /api/jobs/url` | `{"url": "...", "stems": true}` |
+| `GET /api/jobs/{id}` | status, progress, message, result |
+| `GET /api/library` / `GET /api/library/{slug}` | analyses |
+| `GET /files/{slug}/{path}` | stems, MIDI, zip |
+
+The server binds to 127.0.0.1 and rejects write requests from web pages, so a site you visit can't queue jobs on your machine; only the app itself and the extension can.
+
+## Credits
+
+[Demucs](https://github.com/facebookresearch/demucs) (Meta AI), [Basic Pitch](https://github.com/spotify/basic-pitch) (Spotify), [librosa](https://librosa.org), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [mido](https://github.com/mido/mido).
+
+For learning and remaking songs yourself. Respect the rights of the artists whose work you study.
+
+MIT License.

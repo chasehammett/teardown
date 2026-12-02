@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teardown</title>
+<style>
+  :root{
+    --bg:#121314; --panel:#1b1c1e; --panel2:#232427; --line:#2e3034; --text:#e8e6e1; --dim:#9a9890;
+    --faint:#6b6a66; --accent:#ffb000; --accent2:#ff7a1a; --good:#7ccf8a; --bad:#ff6b5e;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --A:#ffb000; --B:#4fb3ff; --C:#ff5fa2; --D:#7ccf8a; --E:#b18cff; --F:#ff7a1a; --G:#3fd3c6; --H:#e2e36b;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
+  button{font:inherit;color:inherit;cursor:pointer}
+  a{color:inherit}
+  .app{display:grid;grid-template-columns:300px 1fr;height:100vh}
+  aside{border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+  main{overflow:auto;min-width:0}
+  .brand{display:flex;align-items:baseline;gap:8px;padding:18px 18px 10px}
+  .brand b{font-size:18px;letter-spacing:.02em}
+  .brand span{color:var(--faint);font-size:12px;font-family:var(--mono)}
+  .caps{display:flex;flex-wrap:wrap;gap:6px;padding:0 18px 12px}
+  .pill{font:11px var(--mono);padding:2px 7px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+  .pill.on{color:var(--good);border-color:#2f4a35}
+  .pill.off{color:var(--bad);border-color:#4a2f2f}
+  .new{padding:0 14px 14px;display:grid;gap:8px}
+  .drop{border:1.5px dashed var(--line);border-radius:10px;padding:16px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s}
+  .drop:hover,.drop.over{border-color:var(--accent);color:var(--text);background:#ffb0000d}
+  .drop b{color:var(--text)}
+  .urlrow{display:flex;gap:6px}
+  input[type=text]{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--text);font:13px var(--sans)}
+  input[type=text]:focus{outline:none;border-color:var(--accent)}
+  .btn{background:var(--accent);color:#1a1400;border:0;border-radius:8px;padding:8px 12px;font-weight:600}
+  .btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+  .btn:disabled{opacity:.4;cursor:default}
+  .opt{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:12px}
+  .section-h{padding:10px 18px 6px;color:var(--faint);font:11px var(--mono);text-transform:uppercase;letter-spacing:.08em}
+  .list{overflow:auto;flex:1;padding:0 8px 16px}
+  .item{display:block;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:9px 10px;margin:1px 0}
+  .item:hover{background:var(--panel2)}
+  .item.sel{background:#2a2b2f;box-shadow:inset 2px 0 var(--accent)}
+  .item .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item .m{color:var(--dim);font:11.5px var(--mono)}
+  .job{padding:9px 10px;margin:2px 0;border-radius:8px;background:var(--panel2)}
+  .job .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+  .bar{height:4px;background:#000;border-radius:2px;margin:6px 0 4px;overflow:hidden}
+  .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .4s}
+  .job .m{color:var(--dim);font:11px var(--mono)}
+  .job.error .m{color:var(--bad)}
+
+  .empty{display:grid;place-items:center;height:100%;color:var(--dim);text-align:center;padding:40px}
+  .empty h1{color:var(--text);font-size:28px;margin:0 0 8px;letter-spacing:-.01em}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 32px 80px}
+  .head{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+  .head h1{margin:0;font-size:26px;letter-spacing:-.01em;line-height:1.2}
+  .stats{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 22px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 16px;min-width:120px}
+  .stat .k{color:var(--faint);font:11px var(--mono);text-transform:uppercase;letter-spacing:.08em}
+  .stat .v{font-size:22px;font-weight:650;letter-spacing:-.01em}
+  .stat .s{color:var(--dim);font:12px var(--mono)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:14px 0}
+  .card h2{margin:0 0 12px;font-size:13px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.08em}
+  .player{display:flex;align-items:center;gap:14px}
+  .play{width:44px;height:44px;border-radius:50%;border:0;background:var(--accent);color:#1a1400;font-size:16px;flex:none}
+  .now{min-width:150px}
+  .now .chord{font-size:30px;font-weight:700;letter-spacing:-.02em;line-height:1}
+  .now .sub{color:var(--dim);font:12px var(--mono)}
+  .timeline{position:relative;flex:1;height:46px;border-radius:8px;overflow:hidden;background:#0c0c0d;cursor:pointer;display:flex}
+  .seg{height:100%;display:flex;align-items:flex-end;padding:0 6px 5px;font:11px var(--mono);color:#0d0d0d;font-weight:700;overflow:hidden;white-space:nowrap;border-right:1px solid #0c0c0d}
+  .playhead{position:absolute;top:0;bottom:0;width:2px;background:#fff;pointer-events:none;box-shadow:0 0 8px #fff8}
+  .secblock{margin:0 0 18px}
+  .sechead{display:flex;align-items:baseline;gap:10px;margin:0 0 8px}
+  .sechead .dot{width:10px;height:10px;border-radius:3px;flex:none;align-self:center}
+  .sechead b{font-size:15px}
+  .sechead span{color:var(--faint);font:12px var(--mono)}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .cell{background:var(--panel2);border:1px solid transparent;border-radius:8px;padding:8px 10px 7px;min-height:58px;cursor:pointer;position:relative}
+  .cell:hover{border-color:var(--line)}
+  .cell.cur{border-color:var(--accent);background:#2d2614}
+  .cell .n{position:absolute;top:5px;right:8px;color:var(--faint);font:10px var(--mono)}
+  .cell .c{font-size:17px;font-weight:650;letter-spacing:-.01em}
+  .cell .c small{font-weight:500;color:var(--dim)}
+  .cell .r{color:var(--dim);font:11.5px var(--mono)}
+  .cell.nc .c{color:var(--faint)}
+  .tools{display:flex;gap:8px;align-items:center}
+  .seg-toggle{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg-toggle button{background:none;border:0;padding:5px 10px;color:var(--dim);font:12px var(--mono)}
+  .seg-toggle button.on{background:var(--panel2);color:var(--text)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--faint);font:11px var(--mono);text-transform:uppercase;letter-spacing:.06em;font-weight:500}
+  td.mono{font-family:var(--mono);font-size:12px;color:var(--dim)}
+  .dots{display:flex;gap:3px}
+  .dots i{width:14px;height:14px;border-radius:3px;background:#2a2b2f}
+  .drums{font-family:var(--mono);font-size:13px}
+  .drums .row{display:grid;grid-template-columns:56px 1fr;align-items:center;margin:3px 0}
+  .drums .steps{display:grid;gap:3px}
+  .drums .st{height:22px;border-radius:3px;background:#2a2b2f}
+  .drums .st.on{background:var(--accent)}
+  .drums .st.beat{box-shadow:inset 0 0 0 1px #ffffff18}
+  .files{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px}
+  .file{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;background:var(--panel2);text-decoration:none;font-size:13px}
+  .file:hover{background:#2c2d31}
+  .file .tag{font:10px var(--mono);padding:2px 6px;border-radius:4px;background:#000;color:var(--accent);flex:none}
+  .file .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  ol.steps{margin:0;padding-left:20px;color:var(--dim)}
+  ol.steps li{margin:4px 0}
+  ol.steps b{color:var(--text)}
+  .warn{border-color:#4a3d1c;background:#1f1b12}
+  .warn li{color:#e6cf9a}
+  .muted{color:var(--dim)}
+  .kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--dim)}
+  @media (max-width:860px){.app{grid-template-columns:1fr}aside{max-height:45vh}.two{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><b>Teardown</b><span id="ver"></span></div>
+    <div class="caps" id="caps"></div>
+    <div class="new">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="audio/*,video/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aiff" hidden>
+        <b>Drop a song</b> or click to choose<br><span style="font-size:12px">mp3 · wav · flac · m4a · ogg</span>
+      </label>
+      <div class="urlrow">
+        <input type="text" id="url" placeholder="…or paste a YouTube / SoundCloud / Bandcamp link">
+        <button class="btn" id="go">Go</button>
+      </div>
+      <label class="opt"><input type="checkbox" id="stems" checked> Separate stems (slower, much better)</label>
+    </div>
+    <div id="jobsWrap" style="display:none"><div class="section-h">In progress</div><div class="list" id="jobs" style="flex:none"></div></div>
+    <div class="section-h">Library</div>
+    <div class="list" id="lib"></div>
+  </aside>
+  <main id="main"><div class="empty"><div><h1>Take a song apart.</h1>
+    <p>Drop a track on the left. You'll get key, tempo, chords, form, instruments,<br>
+    stems and MIDI laid out on the grid, ready to drag into Ableton.</p></div></div></main>
+</div>
+<audio id="audio" preload="auto"></audio>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const LABEL_COLORS = ["A","B","C","D","E","F","G","H"];
+const colorFor = l => `var(--${LABEL_COLORS.includes(l) ? l : "A"})`;
+const fmtTime = s => `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`;
+const fileUrl = (slug, p) => `/files/${encodeURIComponent(slug)}/${p.split("/").map(encodeURIComponent).join("/")}`;
+let state = { lib: [], jobs: [], cur: null, showRoman: false, seen: new Set() };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || r.statusText);
+  return body;
+}
+
+async function init() {
+  const h = await api("/api/health");
+  $("#ver").textContent = "v" + h.version;
+  const pill = (ok, label, tip) => `<span class="pill ${ok ? "on" : "off"}" title="${esc(tip)}">${ok ? "●" : "○"} ${label}</span>`;
+  $("#caps").innerHTML = pill(h.demucs, "stems", "Demucs stem separation") + pill(h.basic_pitch, "midi", "Basic Pitch transcription") +
+    pill(h.url_import, "links", "yt-dlp URL import") + pill(h.ffmpeg, "ffmpeg", "audio decoding") + `<span class="pill">${esc(h.device)}</span>`;
+  if (!h.demucs) $("#stems").checked = false;
+  await refreshLib();
+  const slug = decodeURIComponent(location.hash.slice(1));
+  if (slug) open(slug); else if (state.lib[0]) open(state.lib[0].slug);
+  pollJobs();
+}
+
+async function refreshLib() {
+  state.lib = await api("/api/library");
+  $("#lib").innerHTML = state.lib.length ? state.lib.map(x => `
+    <button class="item ${state.cur && state.cur.slug === x.slug ? "sel" : ""}" data-slug="${esc(x.slug)}">
+      <div class="t">${esc(x.title)}</div>
+      <div class="m">${esc(x.key)} · ${x.bpm} BPM · ${esc(x.time_signature)} · ${fmtTime(x.duration || 0)}</div>
+    </button>`).join("") : `<div class="muted" style="padding:8px 10px;font-size:13px">Nothing yet.</div>`;
+  document.querySelectorAll("#lib .item").forEach(b => b.onclick = () => open(b.dataset.slug));
+}
+
+async function pollJobs() {
+  try {
+    state.jobs = await api("/api/jobs");
+    const active = state.jobs.filter(j => j.status !== "done" || !state.seen.has(j.id));
+    $("#jobsWrap").style.display = active.length ? "" : "none";
+    $("#jobs").innerHTML = active.map(j => `
+      <div class="job ${j.status}">
+        <div class="t">${esc(j.title)}</div>
+        <div class="bar"><i style="width:${Math.round((j.status === "done" ? 1 : j.progress) * 100)}%"></i></div>
+        <div class="m">${esc(j.status === "error" ? j.error : j.message)}</div>
+      </div>`).join("");
+    for (const j of state.jobs) {
+      if (j.status === "done" && !state.seen.has(j.id)) {
+        state.seen.add(j.id);
+        await refreshLib();
+        if (j.result) open(j.result);
+      }
+    }
+  } catch (e) { console.warn(e); }
+  setTimeout(pollJobs, state.jobs.some(j => j.status === "running" || j.status === "queued" || j.status === "downloading") ? 1000 : 3000);
+}
+// seed "seen" so old finished jobs don't reopen on page load
+api("/api/jobs").then(js => js.filter(j => j.status === "done").forEach(j => state.seen.add(j.id))).catch(()=>{});
+
+async function submitFile(f) {
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("stems", $("#stems").checked);
+  try { await api("/api/jobs", { method: "POST", body: fd }); } catch (e) { alert(e.message); }
+  setTimeout(pollJobs, 200);
+}
+async function submitUrl() {
+  const url = $("#url").value.trim();
+  if (!url) return;
+  try {
+    await api("/api/jobs/url", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, stems: $("#stems").checked }) });
+    $("#url").value = "";
+  } catch (e) { alert(e.message); }
+  setTimeout(pollJobs, 200);
+}
+$("#go").onclick = submitUrl;
+$("#url").addEventListener("keydown", e => { if (e.key === "Enter") submitUrl(); });
+$("#file").onchange = e => { if (e.target.files[0]) submitFile(e.target.files[0]); e.target.value = ""; };
+["dragenter","dragover"].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); $("#drop").classList.add("over"); }));
+["dragleave","drop"].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); if (ev === "drop" || e.target === document.documentElement) $("#drop").classList.remove("over"); }));
+window.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) submitFile(f); });
+
+// ---------- song view ----------
+async function open(slug) {
+  const a = await api("/api/library/" + encodeURIComponent(slug));
+  state.cur = a;
+  location.hash = encodeURIComponent(slug);
+  document.querySelectorAll("#lib .item").forEach(b => b.classList.toggle("sel", b.dataset.slug === slug));
+  render();
+  const audio = $("#audio");
+  audio.src = fileUrl(slug, a.files.reference);
+}
+
+function barToProjectTime(a, bar) {           // bar index relative to first downbeat -> time in aligned audio
+  const beat = bar * a.beats_per_bar;
+  const bt = a.beat_times;
+  let t;
+  if (beat < 0) t = bt[0] + beat * 60 / a.bpm;
+  else if (beat >= bt.length) t = bt[bt.length - 1] + (beat - bt.length + 1) * 60 / a.bpm;
+  else t = bt[beat];
+  return t + a.audio_pad_s;
+}
+function projectTimeToBeat(a, t) {
+  const o = t - a.audio_pad_s, bt = a.beat_times;
+  if (o < bt[0]) return (o - bt[0]) * a.bpm / 60;
+  let lo = 0, hi = bt.length - 1;
+  if (o >= bt[hi]) return hi + (o - bt[hi]) * a.bpm / 60;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (bt[m] <= o) lo = m; else hi = m; }
+  return lo + (o - bt[lo]) / (bt[hi] - bt[lo]);
+}
+
+function render() {
+  const a = state.cur;
+  const k = a.key;
+  const nbars = a.bars.length;
+  const totalProject = (a.duration + a.audio_pad_s);
+  const romanOf = {};
+  a.chords.forEach(c => { if (c.root !== null) romanOf[c.name] = c.roman; });
+
+  const secHtml = a.sections.map(s => {
+    const cells = [];
+    for (let b = s.start_bar; b < Math.min(nbars, s.start_bar + s.bars); b++) {
+      const names = a.bars[b];
+      const nc = names.length === 1 && names[0] === "N.C.";
+      const label = state.showRoman ? names.map(n => romanOf[n] || n) : names;
+      const c = label.length > 1 ? `${esc(label[0])} <small>${label.slice(1).map(esc).join(" ")}</small>` : esc(label[0]);
+      const r = state.showRoman ? names.join(" ") : names.map(n => romanOf[n] || "").join(" ");
+      cells.push(`<div class="cell ${nc ? "nc" : ""}" data-bar="${b}"><span class="n">${b + 1 + a.lead_in_bars}</span><div class="c">${c}</div><div class="r">${esc(r)}</div></div>`);
+    }
+    return `<div class="secblock" data-sec="${s.start_bar}">
+      <div class="sechead"><i class="dot" style="background:${colorFor(s.label)}"></i><b>${esc(s.name)}</b>
+      <span>bar ${s.ableton_bar} · ${s.bars} bars · ${fmtTime(s.start_time)}</span></div>
+      <div class="grid">${cells.join("")}</div></div>`;
+  }).join("");
+
+  const tl = a.sections.map(s => {
+    const t0 = barToProjectTime(a, s.start_bar), t1 = barToProjectTime(a, s.start_bar + s.bars);
+    const w = Math.max(0, (t1 - t0) / totalProject * 100);
+    return `<div class="seg" style="width:${w}%;background:${colorFor(s.label)}" title="${esc(s.name)}" data-bar="${s.start_bar}">${esc(s.name)}</div>`;
+  });
+  const leadW = barToProjectTime(a, a.sections[0]?.start_bar || 0) / totalProject * 100;
+
+  const secNames = a.sections.map(s => s.name);
+  const inst = a.instruments.map(i => `<tr>
+      <td>${esc(i.label)}${i.present ? "" : ' <span class="muted">(not detected)</span>'}</td>
+      <td class="mono">${esc(i.tone)}${a.ranges[i.stem] ? "<br>" + esc(a.ranges[i.stem]) : ""}</td>
+      <td><div class="dots">${secNames.map(n => { const v = i.by_section[n] || 0;
+        return `<i title="${esc(n)}: ${Math.round(v * 100)}%" style="background:${v > .15 ? `color-mix(in srgb, var(--accent) ${Math.round(25 + v * 75)}%, #2a2b2f)` : "#2a2b2f"}"></i>`; }).join("")}</div></td>
+    </tr>`).join("");
+
+  let drums = "";
+  if (a.drum_pattern && a.drum_pattern.kick) {
+    const d = a.drum_pattern, n = d.kick.length;
+    const row = (name, s) => `<div class="row"><span class="muted">${name}</span><div class="steps" style="grid-template-columns:repeat(${n},1fr)">${
+      [...s].map((ch, i) => `<i class="st ${ch === "x" ? "on" : ""} ${i % 4 === 0 ? "beat" : ""}"></i>`).join("")}</div></div>`;
+    drums = `<div class="card"><h2>Main groove</h2><div class="drums">${row("Hat", d.hat)}${row("Snare", d.snare)}${row("Kick", d.kick)}</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Most common bar, 16th-note grid. Matches ${d.bars_matching} of ${d.bars_with_drums} bars with drums.</div></div>`;
+  }
+
+  const f = a.files, slug = a.slug;
+  const fileLink = (p, tag, name) => `<a class="file" href="${fileUrl(slug, p)}" download><span class="tag">${tag}</span><span class="nm">${esc(name || p.split("/").pop())}</span></a>`;
+  const files = [
+    `<a class="file" href="${fileUrl(slug, a.zip)}" download style="background:#2d2614"><span class="tag">ZIP</span><span class="nm"><b>Whole kit</b> (stems + MIDI + map)</span></a>`,
+    fileLink(f.all_midi, "MIDI", "All Parts (quantized).mid"),
+    fileLink(f.all_midi_raw, "MIDI", "All Parts (as played).mid"),
+    ...Object.values(f.midi).map(p => fileLink(p, "MIDI")),
+    fileLink(f.reference, "WAV"),
+    ...Object.values(f.stems).map(p => fileLink(p, "WAV")),
+    fileLink("Song Map.md", "MD"),
+  ].join("");
+
+  const warn = a.warnings && a.warnings.length ? `<div class="card warn"><h2>Heads up</h2><ul style="margin:0;padding-left:18px">${a.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>` : "";
+
+  $("#main").innerHTML = `<div class="wrap">
+    <div class="head"><div><h1>${esc(a.title)}</h1><div class="muted" style="font-family:var(--mono);font-size:12px;margin-top:4px">${fmtTime(a.duration)} · ${a.sections.length} sections · analyzed in ${a.elapsed_s ?? "?"}s</div></div>
+      <div class="tools"><button class="btn ghost" id="copy">Copy chart</button><button class="btn ghost" id="del" title="Delete from library">Delete</button></div></div>
+    <div class="stats">
+      <div class="stat"><div class="k">Key</div><div class="v">${esc(k.name)}</div><div class="s">${Math.round(k.confidence * 100)}% · alt ${esc(k.alternatives[0] || "")}</div></div>
+      <div class="stat"><div class="k">Camelot</div><div class="v">${esc(k.camelot)}</div><div class="s">for harmonic mixing</div></div>
+      <div class="stat"><div class="k">Tempo</div><div class="v">${a.bpm} <span style="font-size:14px;color:var(--dim)">BPM</span></div><div class="s">${a.tempo_stable ? "steady" : "drifts · tempo map in MIDI"}</div></div>
+      <div class="stat"><div class="k">Time sig</div><div class="v">${esc(a.time_signature)}</div><div class="s">first bar = bar ${1 + a.lead_in_bars}</div></div>
+    </div>
+    <div class="card"><div class="player">
+      <button class="play" id="play">▶</button>
+      <div class="now"><div class="chord" id="nowChord">–</div><div class="sub" id="nowSub">bar – · –</div></div>
+      <div class="timeline" id="tl"><div style="width:${leadW}%;background:#1c1c1e"></div>${tl.join("")}<div class="playhead" id="ph" style="left:0"></div></div>
+    </div></div>
+    ${warn}
+    <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h2 style="margin:0">Chord chart</h2>
+      <div class="seg-toggle"><button class="${state.showRoman ? "" : "on"}" data-r="0">Chords</button><button class="${state.showRoman ? "on" : ""}" data-r="1">Roman</button></div></div>
+      ${secHtml}
+      <div class="muted" style="font-size:12px">Small numbers are Ableton bar numbers. Click a bar to jump there.</div>
+    </div>
+    <div class="two">${drums}
+      <div class="card"><h2>Rebuild in Ableton</h2><ol class="steps">
+        <li>New Live Set at <b>${a.bpm} BPM</b>, <b>${esc(a.time_signature)}</b>.</li>
+        <li>Drag <b>All Parts (quantized).mid</b> into Arrangement at bar 1. Live makes one track per part${a.tempo_stable ? "" : "; say <b>Yes</b> to importing tempo"}.</li>
+        <li>Drag the <b>Audio</b> stems to bar 1, one per track, and turn <b>Warp off</b>. They're pre-padded to the grid.</li>
+        <li>Drum Rack on Drums (C1 kick, D1 snare, F#1 hat). Your own synths on Bass, Chords, Lead.</li>
+        <li>Mute each stem as you replace it with your own part.</li>
+      </ol></div>
+    </div>
+    <div class="card"><h2>Instruments</h2><table><thead><tr><th>Part</th><th>Tone / range</th><th>By section (${secNames.map(esc).join(" · ")})</th></tr></thead><tbody>${inst}</tbody></table></div>
+    <div class="card"><h2>Downloads</h2><div class="files">${files}</div></div>
+  </div>`;
+
+  document.querySelectorAll(".seg-toggle button").forEach(b => b.onclick = () => { state.showRoman = b.dataset.r === "1"; render(); });
+  document.querySelectorAll(".cell, .seg").forEach(el => el.onclick = () => seekBar(+el.dataset.bar));
+  $("#tl").onclick = e => { if (e.target.classList.contains("seg")) return; const r = $("#tl").getBoundingClientRect(); const audio = $("#audio"); audio.currentTime = (e.clientX - r.left) / r.width * totalProject; };
+  $("#play").onclick = togglePlay;
+  $("#copy").onclick = () => navigator.clipboard.writeText(chartText(a)).then(() => { $("#copy").textContent = "Copied"; setTimeout(() => $("#copy").textContent = "Copy chart", 1200); });
+  $("#del").onclick = async () => { if (!confirm(`Delete "${a.title}" from the library?`)) return; await api("/api/library/" + encodeURIComponent(a.slug), { method: "DELETE" }); state.cur = null; location.hash = ""; await refreshLib(); $("#main").innerHTML = ""; if (state.lib[0]) open(state.lib[0].slug); };
+  updatePlayhead(true);
+}
+
+function chartText(a) {
+  const out = [`${a.title}`, `${a.key.name} (${a.key.camelot}) · ${a.bpm} BPM · ${a.time_signature}`, ""];
+  a.sections.forEach(s => {
+    out.push(`[${s.name}] bar ${s.ableton_bar}`);
+    for (let i = 0; i < s.progression.length; i += 4) out.push("| " + s.progression.slice(i, i + 4).map(x => x.padEnd(8)).join("| ") + "|");
+    out.push("");
+  });
+  return out.join("\n");
+}
+
+function seekBar(bar) { const audio = $("#audio"); audio.currentTime = Math.max(0, barToProjectTime(state.cur, bar)); updatePlayhead(true); }
+function togglePlay() { const audio = $("#audio"); if (audio.paused) audio.play(); else audio.pause(); }
+$("#audio").onplay = () => { $("#play") && ($("#play").textContent = "❚❚"); tick(); };
+$("#audio").onpause = () => { $("#play") && ($("#play").textContent = "▶"); };
+document.addEventListener("keydown", e => { if (e.code === "Space" && document.activeElement.tagName !== "INPUT" && state.cur) { e.preventDefault(); togglePlay(); } });
+function tick() { updatePlayhead(); if (!$("#audio").paused) requestAnimationFrame(tick); }
+let lastBar = null;
+function updatePlayhead(force) {
+  const a = state.cur; if (!a || !$("#ph")) return;
+  const t = $("#audio").currentTime || 0;
+  $("#ph").style.left = (t / (a.duration + a.audio_pad_s) * 100) + "%";
+  const beat = projectTimeToBeat(a, t);
+  const bar = Math.floor(beat / a.beats_per_bar);
+  if (bar === lastBar && !force) return;
+  lastBar = bar;
+  document.querySelectorAll(".cell.cur").forEach(c => c.classList.remove("cur"));
+  const cell = document.querySelector(`.cell[data-bar="${bar}"]`);
+  if (cell) { cell.classList.add("cur"); if (!force && !$("#audio").paused) { const r = cell.getBoundingClientRect(); if (r.top < 80 || r.bottom > innerHeight - 40) cell.scrollIntoView({ block: "center", behavior: "smooth" }); } }
+  const names = a.bars[bar] || (bar < 0 ? ["count-in"] : ["–"]);
+  const sec = a.sections.find(s => bar >= s.start_bar && bar < s.start_bar + s.bars);
+  $("#nowChord").textContent = names.join(" ");
+  $("#nowSub").textContent = `bar ${bar + 1 + a.lead_in_bars} · ${sec ? sec.name : "–"}`;
+}
+init();
+</script>
+</body>
+</html>

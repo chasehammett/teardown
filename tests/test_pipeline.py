@@ -1,0 +1,70 @@
+"""End-to-end accuracy tests on synthetic songs with known answers.
+
+Fast tests use the no-stems path (no PyTorch needed). Set TEARDOWN_FULL=1 to also run with Demucs.
+"""
+import importlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import mido
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import evaluate  # noqa: E402
+import make_test_song  # noqa: E402
+
+from teardown.pipeline import run  # noqa: E402
+
+VARIANTS = {
+    "base": dict(),
+    "bb_major_128": dict(bpm=128, transpose=3, major=True),
+    "waltz": dict(bpm=96, meter=3, transpose=-2),
+    "odd_tempo": dict(bpm=93.5, major=True, transpose=-5),
+}
+
+
+def _make(tmp: Path, name: str, **kw) -> Path:
+    importlib.reload(make_test_song)
+    make_test_song.configure(**{**dict(bpm=112.0, transpose=0, major=False, meter=4, drift_ms=0.0), **kw})
+    wav = tmp / f"{name}.wav"
+    make_test_song.main(wav)
+    return wav
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_no_stems(tmp_path, name):
+    wav = _make(tmp_path, name, **VARIANTS[name])
+    res = run(wav, tmp_path / "out", name, stems=False)
+    rc = evaluate.main(str(wav.with_suffix(".truth.json")), res["out_dir"])
+    assert rc == 0
+
+
+@pytest.mark.skipif(os.environ.get("TEARDOWN_FULL") != "1", reason="set TEARDOWN_FULL=1 to run Demucs tests")
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_with_stems(tmp_path, name):
+    wav = _make(tmp_path, name, **VARIANTS[name])
+    res = run(wav, tmp_path / "out", name, stems=True)
+    assert evaluate.main(str(wav.with_suffix(".truth.json")), res["out_dir"]) == 0
+
+
+def test_bundle_layout(tmp_path):
+    wav = _make(tmp_path, "layout")
+    res = run(wav, tmp_path / "out", "layout", stems=False)
+    out = Path(res["out_dir"])
+    a = json.loads((out / "analysis.json").read_text())
+    assert (out / "Song Map.md").exists()
+    assert (tmp_path / "out" / a["zip"]).exists()
+    mf = mido.MidiFile(str(out / a["files"]["all_midi"]))
+    assert mf.type == 1, "Ableton splits Type 1 MIDI files into one track per part"
+    names = [t.name for t in mf.tracks]
+    assert "Drums" in names and "Chords" in names
+    tempos = [m for m in mf.tracks[0] if m.type == "set_tempo"]
+    assert abs(mido.tempo2bpm(tempos[0].tempo) - a["bpm"]) < 0.01
+    # first downbeat of the song lands exactly on a bar line in the padded audio
+    import soundfile as sf
+    info = sf.info(str(out / a["files"]["reference"]))
+    lead_beats = a["lead_in_bars"] * a["beats_per_bar"]
+    assert abs(a["audio_pad_s"] + a["first_downbeat_s"] - lead_beats * 60 / a["bpm"]) < 0.002
+    assert info.samplerate == 44100

@@ -1,0 +1,10 @@
+services:
+  teardown:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ${HOME}/Music/Teardown:/library
+      - teardown-models:/root/.cache
+volumes:
+  teardown-models:

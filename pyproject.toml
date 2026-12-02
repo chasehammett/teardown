@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "teardown"
+version = "0.1.0"
+description = "Take a song apart: key, tempo, chords, form, instruments, stems and MIDI, laid out for Ableton Live."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Chase Hammett" }]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "librosa>=0.10.2",
+  "soundfile>=0.12",
+  "mido>=1.3",
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "python-multipart>=0.0.9",
+  "pydantic>=2",
+]
+
+[project.optional-dependencies]
+# Per-instrument stems (drums, bass, vocals, guitar, piano, other)
+stems = ["torch>=2.1", "torchaudio>=2.1", "demucs>=4.0.1"]
+# Audio -> MIDI. basic-pitch itself is installed with --no-deps by the install scripts because its
+# pinned TensorFlow/numpy requirements don't install on Python 3.12+; it runs on ONNX Runtime here.
+midi = ["onnxruntime>=1.16", "mir_eval>=0.7", "pretty_midi>=0.2.10", "resampy>=0.4"]
+# Import from YouTube / SoundCloud / Bandcamp / direct links
+url = ["yt-dlp>=2024.1.1"]
+all = ["teardown[stems,midi,url]"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+teardown = "teardown.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["teardown*"]
+
+[tool.setuptools.package-data]
+teardown = ["web/*"]
