@@ -7,14 +7,20 @@ Drop in a track (or send one from YouTube, SoundCloud or Bandcamp with the brows
 - **Key** (with Camelot code and runner-up candidates), **tempo**, **time signature**
 - **Chords** for every bar, with Roman numerals, slash chords and a chart that follows playback
 - **Song form**: Intro / Verse / Chorus / Bridge / Outro with Ableton bar numbers
-- **Instruments**: which parts play in which section, tone and range
-- **Stems**: drums, bass, vocals, guitar, piano, other (Demucs `htdemucs_6s`)
-- **MIDI**: drums (mapped to a Drum Rack), bass, chords (voice-led), a bass guide, keys, guitar, synths, vocal melody
+- **Instruments, named**: "Electric bass", "Acoustic guitar", "Electric piano", "Strings", "Female vocal"... per stem and per section, plus tone and range
+- **Stems**: drums, bass, vocals, guitar, piano, other (Demucs `htdemucs_6s`), named after what's in them
+- **MIDI, split the way you rebuild a song**:
+  - **Melody (topline)**: the song's main line, the vocal where there is one and the instrumental lead elsewhere
+  - **Lead Vocal** and one **Lead** per instrument stem (e.g. "Synth Lead") when that stem carries a line
+  - **Chords** (detected, voice-led) and one **Harmony** part per instrument stem (the pads/comping with the lead taken out)
+  - **Bass**, **Drums** (mapped to a Drum Rack) and a **Bass Guide** of chord roots
 - **Main drum groove** as a 16-step grid
 
 Everything is written as an **Ableton-ready kit**: the stems are padded so the first downbeat lands exactly on a bar line, and every MIDI file is on the same grid, so they line up the moment you drop them in.
 
 ![Teardown](docs/screenshot.png)
+
+![Instruments](docs/instruments.png)
 
 ## Install
 
@@ -65,7 +71,8 @@ Audio/00 Reference Mix [112 BPM].wav
 Audio/01 Drums [112 BPM].wav     ...one per detected part
 MIDI/All Parts (quantized).mid   every part on its own track, 16th grid
 MIDI/All Parts (as played).mid   same, unquantized
-MIDI/01 Drums.mid  02 Bass.mid  03 Chords.mid ...
+MIDI/01 Drums.mid  02 Bass.mid  03 Melody (topline).mid  04 Lead Vocal.mid
+     05 Synth Lead.mid  06 Chords.mid  07 Electric Piano Harmony.mid  08 Bass Guide (chord roots).mid
 ```
 
 1. New Live Set at the song's BPM and time signature.
@@ -86,7 +93,9 @@ Songs that drift in tempo (live drummers) get a tempo map in the MIDI so the par
 | Key | Krumhansl-Kessler profile + diatonic fit of the detected chords + opening/closing chord |
 | Chords | Beat-synchronous chroma (C3 and up, from non-bass stems) matched to 96 chord templates, bass stem for roots and inversions, HMM smoothing with a diatonic prior |
 | Form | 4-bar phrases compared by chord sequence, instrumentation and timbre, then grouped; repeats get the same letter and are named Verse/Chorus/etc. by repetition and energy |
-| Pitched MIDI | Spotify Basic Pitch (ONNX) per stem; bass and vocals made monophonic |
+| Pitched MIDI | Spotify Basic Pitch (ONNX) per stem with per-stem decoding settings, then cleanup measured against ground truth: held notes that the model chops into pieces are re-joined (real re-attacks sit on the 8th grid, fragments don't), quiet overtone ghosts an octave/12th above a louder note are dropped, and bass notes split without an audible attack are re-joined |
+| Melody vs chords | In each instrument stem, sustained chord blocks stay harmony; the single most melodic line through the rest is found by weighted interval scheduling (confidence, register, stepwise motion). The topline takes the vocal first and fills gaps with instrumental leads |
+| Instrument names | Audio Spectrogram Transformer trained on AudioSet, run on the loudest stretches of each isolated stem and on each section, restricted to labels that fit the stem (a bass stem picks between electric, upright and synth bass) |
 | Drum MIDI | Onsets classified by how much each band rises at the hit (sub, snare crack, hats), then quantized; hats masked by a snare are filled only when the bar's hat pattern is otherwise unbroken |
 
 ## Accuracy
@@ -101,7 +110,17 @@ Songs that drift in tempo (live drummers) get a tempo map in the MIDI so the par
 | Chords per bar | 40/40 on every song |
 | Section boundaries and names | 6/6 |
 | Drum hits found | ≥99%, no false hits |
-| Bass notes on the right pitch | ≥98% |
+
+Note-level MIDI (a note counts when pitch matches and it starts within a 16th of the true note; F1 of precision and recall). The test songs carry a written melody (sung-style voice in verses, synth lead in choruses) sharing a stem with the pads:
+
+| Part | F1 across the 6 songs | Before this cleanup (base song) |
+|---|---|---|
+| Melody (topline) | 0.73 to 0.89 | no melody track (0) |
+| Harmony / pads | 0.87 to 0.91 | 0.34 (melody, pads and ghost notes in one file) |
+| Bass | 0.92 to 0.98 | 0.82 |
+| Isolated vocal line | 1.00 | |
+
+The drifting-tempo song tracks 94% of beats within 35 ms; all misses are in its drumless intro and outro.
 
 ```bash
 python tests/make_test_song.py /tmp/t.wav --bpm 93.5 --major --transpose -5
@@ -109,7 +128,7 @@ teardown analyze /tmp/t.wav -o /tmp/out
 python tests/evaluate.py /tmp/t.truth.json "/tmp/out/t - Teardown"
 ```
 
-Synthetic songs are cleaner than real mixes. On real recordings expect solid tempo, key, form and drums, usable bass lines, and chords that are right most of the time but may pick an extension (maj7, sus) the band didn't play. Dense guitars and pads transcribe as busy MIDI that you'll want to thin out. Treat the kit as a map to check by ear.
+Synthetic songs are cleaner than real mixes. On real recordings expect solid tempo, key, form, drums and bass, a usable melody, and chords that are right most of the time but may pick an extension (maj7, sus) the band didn't play. Dense guitars still transcribe busier than played. Instrument names are best guesses from a general audio model: reliable for common sounds (drum kit, electric bass, acoustic guitar, piano, trumpet, strings), shakier for synths (a saw pad can read as "Organ"). Low-confidence names are shown greyed out. Treat the kit as a map to check by ear.
 
 ## API
 

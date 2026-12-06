@@ -169,7 +169,7 @@ def analyze(harmonic: np.ndarray, bass: Optional[np.ndarray], grid: Grid):
             return None
         r, q = labels[np.bincount([rough[i] for i in idx]).argmax()]
         return (r, 1 if q in ("m", "m7", "dim") else 0)
-    span = grid.beats_per_bar * 2
+    span = grid.beats_per_bar  # the opening bar, not a 2-bar majority (ties on I-V openings)
     key = detect_key(chroma.mean(axis=1), hist, majority(voiced[:span]), majority(voiced[-span:]))
 
     # Pass 2: diatonic prior + HMM smoothing

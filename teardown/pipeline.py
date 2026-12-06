@@ -11,7 +11,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import audio as A
-from . import export, harmony, instruments, rhythm, separate, structure, transcribe
+from . import export, harmony, instruments, rhythm, separate, structure, tagging, transcribe
 
 log = logging.getLogger(__name__)
 Progress = Callable[[float, str], None]
@@ -30,7 +30,7 @@ def _stem_cache(root: Path, wav: Path, model: str) -> Path:
     return root / ".cache" / f"{h.hexdigest()[:16]}.npz"
 
 
-def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool = True,
+def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool = True, tags: bool = True,
         model: str = "htdemucs_6s", quantize_step: float = 0.25,
         progress: Optional[Progress] = None) -> dict:
     t0 = time.time()
@@ -91,11 +91,29 @@ def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool =
         inst = instruments.analyze(mono, grid, sections)
         present = {d["stem"] for d in inst if d["present"]}
 
+        inst_names = {}
+        if tags and len(st) > 2 and tagging.available():
+            try:
+                p(0.73, "Naming instruments")
+                cents = {d["stem"]: d["brightness_hz"] for d in inst}
+                tagged = tagging.tag(st, present, sections, grid, cents,
+                                     progress=lambda f, s: p(0.73 + 0.04 * f, f"Naming instruments ({s})"))
+                for d in inst:
+                    t = tagged.get(d["stem"])
+                    if t:
+                        d["names"] = t["names"]
+                        d["names_by_section"] = t["by_section"]
+                        if t["primary"]:
+                            inst_names[d["stem"]] = tagging.short_name(d["stem"], t["primary"])
+            except Exception as e:  # naming is a bonus; never fail the run over it
+                log.warning("instrument naming failed: %s", e)
+                warnings.append(f"Instrument naming skipped ({type(e).__name__}).")
+
         parts, qparts = {}, {}
         drum_pat = {}
         nbars = max(1, len(grid.beats) // grid.beats_per_bar)
         if "drums" in st and "drums" in present:
-            p(0.75, "Transcribing drums")
+            p(0.78, "Transcribing drums")
             raw = transcribe.drums(st["drums"], grid)
             parts["drums"] = raw
             qparts["drums"] = transcribe.fill_masked_hats(transcribe.quantize(raw, quantize_step),
@@ -103,18 +121,23 @@ def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool =
             drum_pat = transcribe.drum_pattern(qparts["drums"], grid.beats_per_bar, nbars)
 
         if transcribe.basic_pitch_available():
-            pitched = [k for k in ("bass", "piano", "guitar", "other", "vocals") if k in st and k in present]
+            pitched = [k for k in ("bass", "vocals", "piano", "guitar", "other") if k in st and k in present]
+            changes = [c.start_beat for c in chords]
             for i, k in enumerate(pitched):
-                p(0.78 + 0.15 * i / max(1, len(pitched)), f"Transcribing {k} to MIDI")
-                raw = transcribe.pitched(k, st[k], grid, work)
-                parts[k] = raw
-                qparts[k] = transcribe.quantize(raw, quantize_step)
+                p(0.80 + 0.14 * i / max(1, len(pitched)), f"Transcribing {k} to MIDI")
+                for name, raw in transcribe.pitched_parts(k, st[k], grid, work, changes).items():
+                    parts[name] = raw
+                    qparts[name] = transcribe.quantize(raw, quantize_step)
+            mel = transcribe.topline(parts)
+            if mel:
+                parts["melody"] = mel
+                qparts["melody"] = transcribe.quantize(mel, quantize_step)
         else:
             warnings.append("Basic Pitch not installed: only drums, chords and bass guide MIDI were written.")
 
         p(0.95, "Writing Ableton bundle")
         result = export.build(out_dir, title, mix, st, grid, key, chords, sections, inst, parts, qparts,
-                              drum_pat, duration, warnings)
+                              drum_pat, duration, warnings, inst_names)
         result["elapsed_s"] = round(time.time() - t0, 1)
         import json as _json
         saved = _json.loads((out_dir / "analysis.json").read_text())

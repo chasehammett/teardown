@@ -68,3 +68,35 @@ def test_bundle_layout(tmp_path):
     lead_beats = a["lead_in_bars"] * a["beats_per_bar"]
     assert abs(a["audio_pad_s"] + a["first_downbeat_s"] - lead_beats * 60 / a["bpm"]) < 0.002
     assert info.samplerate == 44100
+
+
+def test_part_transcription(tmp_path):
+    """Melody/harmony split and bass cleanup on isolated synthetic parts (no Demucs needed)."""
+    import numpy as np
+    import soundfile as sf
+    from notes_eval import score
+    from teardown.rhythm import Grid
+    from teardown.transcribe import pitched_parts
+    from teardown import audio as A
+
+    importlib.reload(make_test_song)
+    make_test_song.configure()
+    wav = tmp_path / "parts.wav"
+    make_test_song.main(wav, tmp_path / "stems")
+    truth = json.loads(wav.with_suffix(".truth.json").read_text())
+    grid = Grid(bpm=truth["bpm"], beats=np.array(truth["beat_times"]), beats_per_bar=4, tempo_stable=True,
+                tempo_drift_ms=0)
+    load = lambda n: A.read(A.to_wav(tmp_path / "stems" / f"{n}.wav", A.tmpdir()))
+    notes = truth["notes"]
+    f1 = lambda det, tru: score([(n.start, n.dur, n.pitch) for n in det], [tuple(x) for x in tru])[2]
+
+    vox_truth = [x for x in notes["melody"] if 16 <= x[0] < 48 or 80 <= x[0] < 112]
+    assert f1(pitched_parts("vocals", load("vox"), grid, tmp_path)["vocals"], vox_truth) >= 0.9
+    assert f1(pitched_parts("bass", load("bass"), grid, tmp_path)["bass"], notes["bass"]) >= 0.9
+
+    # pads + synth lead in one stem, like Demucs' "other"
+    pad, lead = load("pad"), load("lead")
+    parts = pitched_parts("other", pad + lead, grid, tmp_path, [b * 4 for b in range(40)])
+    chorus_truth = [x for x in notes["melody"] if 48 <= x[0] < 80 or 112 <= x[0] < 144]
+    assert f1(parts["other_lead"], chorus_truth) >= 0.85
+    assert f1(parts["other_harmony"], notes["pad"]) >= 0.85

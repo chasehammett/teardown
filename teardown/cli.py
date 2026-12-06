@@ -22,6 +22,7 @@ def main(argv=None):
     a.add_argument("--no-stems", action="store_true", help="skip Demucs (much faster, less detail)")
     a.add_argument("--model", default="htdemucs_6s", help="Demucs model (htdemucs_6s, htdemucs, htdemucs_ft)")
     a.add_argument("--grid", type=float, default=0.25, help="quantize step in beats (0.25 = 16ths)")
+    a.add_argument("--no-tags", action="store_true", help="skip instrument naming")
 
     s = sub.add_parser("serve", help="run the web UI + extension endpoint")
     s.add_argument("--host", default="127.0.0.1")
@@ -34,10 +35,13 @@ def main(argv=None):
 
     if args.cmd == "analyze":
         from .pipeline import run
-        res = run(args.input, args.out, args.title, stems=not args.no_stems, model=args.model,
-                  quantize_step=args.grid)
+        res = run(args.input, args.out, args.title, stems=not args.no_stems, tags=not args.no_tags,
+                  model=args.model, quantize_step=args.grid)
         print(f"\n{res['title']}: {res['key']['name']} ({res['key']['camelot']}), {res['bpm']} BPM, "
               f"{res['time_signature']}")
+        for ins in res["instruments"]:
+            if ins["present"] and ins.get("names"):
+                print(f"  {ins['label']:<24} {', '.join(n['name'] for n in ins['names'])}")
         for sec in res["sections"]:
             print(f"  bar {sec['ableton_bar']:>3}  {sec['name']:<12} {' | '.join(sec['progression'][:4])}")
         print(f"\nBundle: {res['out_dir']}  ({res['elapsed_s']} s)")

@@ -28,9 +28,11 @@ stems = ["torch>=2.1", "torchaudio>=2.1", "demucs>=4.0.1"]
 # Audio -> MIDI. basic-pitch itself is installed with --no-deps by the install scripts because its
 # pinned TensorFlow/numpy requirements don't install on Python 3.12+; it runs on ONNX Runtime here.
 midi = ["onnxruntime>=1.16", "mir_eval>=0.7", "pretty_midi>=0.2.10", "resampy>=0.4"]
+# Instrument naming (AudioSet Audio Spectrogram Transformer, ~350 MB model on first use)
+tags = ["transformers>=4.40", "torch>=2.1"]
 # Import from YouTube / SoundCloud / Bandcamp / direct links
 url = ["yt-dlp>=2024.1.1"]
-all = ["teardown[stems,midi,url]"]
+all = ["teardown[stems,midi,tags,url]"]
 dev = ["pytest>=7"]
 
 [project.scripts]

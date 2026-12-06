@@ -95,6 +95,8 @@
   th{color:var(--faint);font:11px var(--mono);text-transform:uppercase;letter-spacing:.06em;font-weight:500}
   td.mono{font-family:var(--mono);font-size:12px;color:var(--dim)}
   .dots{display:flex;gap:3px}
+  .iname{display:inline-block;font:12px var(--sans);padding:1px 7px;border-radius:99px;background:#2d2614;color:var(--accent);margin:0 3px 3px 0}
+  .iname.maybe{background:#232427;color:var(--dim)}
   .dots i{width:14px;height:14px;border-radius:3px;background:#2a2b2f}
   .drums{font-family:var(--mono);font-size:13px}
   .drums .row{display:grid;grid-template-columns:56px 1fr;align-items:center;margin:3px 0}
@@ -290,12 +292,14 @@ function render() {
   const leadW = barToProjectTime(a, a.sections[0]?.start_bar || 0) / totalProject * 100;
 
   const secNames = a.sections.map(s => s.name);
-  const inst = a.instruments.map(i => `<tr>
-      <td>${esc(i.label)}${i.present ? "" : ' <span class="muted">(not detected)</span>'}</td>
+  const inst = a.instruments.filter(i => i.present).map(i => {
+      const nm = (i.names || []).map(n => `<span class="iname ${n.weak || n.confidence < 0.2 ? "maybe" : ""}" title="${Math.round(n.confidence * 100)}% confidence">${esc(n.name)}</span>`).join(" ");
+      return `<tr>
+      <td><b>${esc(i.label)}</b><div style="margin-top:4px">${nm || '<span class="muted">?</span>'}</div></td>
       <td class="mono">${esc(i.tone)}${a.ranges[i.stem] ? "<br>" + esc(a.ranges[i.stem]) : ""}</td>
-      <td><div class="dots">${secNames.map(n => { const v = i.by_section[n] || 0;
-        return `<i title="${esc(n)}: ${Math.round(v * 100)}%" style="background:${v > .15 ? `color-mix(in srgb, var(--accent) ${Math.round(25 + v * 75)}%, #2a2b2f)` : "#2a2b2f"}"></i>`; }).join("")}</div></td>
-    </tr>`).join("");
+      <td><div class="dots">${secNames.map(n => { const v = i.by_section[n] || 0; const sn = (i.names_by_section || {})[n];
+        return `<i title="${esc(n)}: ${Math.round(v * 100)}%${sn && sn.length ? " · " + esc(sn.join(", ")) : ""}" style="background:${v > .15 ? `color-mix(in srgb, var(--accent) ${Math.round(25 + v * 75)}%, #2a2b2f)` : "#2a2b2f"}"></i>`; }).join("")}</div></td>
+    </tr>`; }).join("");
 
   let drums = "";
   if (a.drum_pattern && a.drum_pattern.kick) {
@@ -346,11 +350,11 @@ function render() {
         <li>New Live Set at <b>${a.bpm} BPM</b>, <b>${esc(a.time_signature)}</b>.</li>
         <li>Drag <b>All Parts (quantized).mid</b> into Arrangement at bar 1. Live makes one track per part${a.tempo_stable ? "" : "; say <b>Yes</b> to importing tempo"}.</li>
         <li>Drag the <b>Audio</b> stems to bar 1, one per track, and turn <b>Warp off</b>. They're pre-padded to the grid.</li>
-        <li>Drum Rack on Drums (C1 kick, D1 snare, F#1 hat). Your own synths on Bass, Chords, Lead.</li>
+        <li>Drum Rack on Drums (C1 kick, D1 snare, F#1 hat). Your own sounds on Bass, <b>Melody</b> (the song's topline), and <b>Chords</b> or the <b>Harmony</b> tracks.</li>
         <li>Mute each stem as you replace it with your own part.</li>
       </ol></div>
     </div>
-    <div class="card"><h2>Instruments</h2><table><thead><tr><th>Part</th><th>Tone / range</th><th>By section (${secNames.map(esc).join(" · ")})</th></tr></thead><tbody>${inst}</tbody></table></div>
+    <div class="card"><h2>Instruments</h2><table><thead><tr><th>Part / sounds like</th><th>Tone / range</th><th>By section (${secNames.map(esc).join(" · ")})</th></tr></thead><tbody>${inst}</tbody></table></div>
     <div class="card"><h2>Downloads</h2><div class="files">${files}</div></div>
   </div>`;
 

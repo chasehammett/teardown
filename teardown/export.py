@@ -18,16 +18,25 @@ from .transcribe import Note
 
 PPQ = 480
 
-PART_ORDER = [
-    ("drums", "Drums"),
-    ("bass", "Bass"),
-    ("chords", "Chords"),
-    ("bass_guide", "Bass Guide (chord roots)"),
-    ("piano", "Piano-Keys"),
-    ("guitar", "Guitar"),
-    ("other", "Synth-Other"),
-    ("vocals", "Vocal Melody"),
-]
+STEM_WORD = {"other": "Synth", "piano": "Keys", "guitar": "Guitar"}
+
+
+def part_order(keys, names: Dict[str, str] | None = None):
+    """(key, track label) in the order a producer would lay out the session.
+
+    names: optional {stem: instrument name} from the instrument tagger, e.g. {"other": "Strings"}."""
+    names = names or {}
+    word = lambda stem: names.get(stem) or STEM_WORD.get(stem, stem.title())
+    out = [("drums", "Drums"), ("bass", "Bass"), ("melody", "Melody (topline)"), ("vocals", "Lead Vocal")]
+    for stem in ("other", "piano", "guitar"):
+        out.append((f"{stem}_lead", f"{word(stem)} Lead"))
+    out.append(("chords", "Chords"))
+    for stem in ("other", "piano", "guitar"):
+        unnamed_other = stem == "other" and not names.get("other")
+        out.append((f"{stem}_harmony", f"{word(stem)} {'Pads-Harmony' if unnamed_other else 'Harmony'}"))
+    out.append(("bass_guide", "Bass Guide (chord roots)"))
+    return [(k, lbl) for k, lbl in out if k in keys]
+
 
 
 def lead_in_beats(grid: Grid) -> float:
@@ -155,7 +164,7 @@ def bars_table(chords: List[Chord], grid: Grid, nbars: int) -> List[List[str]]:
 def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarray], grid: Grid, key: Key,
           chords: List[Chord], sections: List[Section], instruments: List[dict],
           parts: Dict[str, List[Note]], quantized: Dict[str, List[Note]], drum_pat: dict,
-          duration: float, warnings: List[str]) -> dict:
+          duration: float, warnings: List[str], inst_names: Dict[str, str] | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     lead = lead_in_beats(grid)
     lead_bars = int(lead // grid.beats_per_bar)
@@ -174,7 +183,9 @@ def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarra
             inst = next((d for d in instruments if d["stem"] == name), None)
             if inst is not None and not inst["present"]:
                 continue
-            fn = f"{i:02d} {name.title()} [{bpm_str} BPM].wav"
+            nm = (inst_names or {}).get(name)
+            label = name.title() if not nm or nm.lower() == name else f"{name.title()} - {nm}"
+            fn = f"{i:02d} {label} [{bpm_str} BPM].wav"
             A.write(out_dir / "Audio" / fn, padded(stems[name]))
             stem_files[name] = f"Audio/{fn}"
 
@@ -189,7 +200,7 @@ def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarra
     all_tracks = [_conductor(grid, sections, lead, tempo_map)]
     all_raw = [_conductor(grid, sections, lead, tempo_map)]
     n = 1
-    for key_name, label in PART_ORDER:
+    for key_name, label in part_order(set(quantized), inst_names):
         notes_q = quantized.get(key_name) or []
         if not notes_q:
             continue
@@ -243,7 +254,8 @@ def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarra
         "beat_times": [round(float(b), 4) for b in grid.beats],
         "instruments": instruments,
         "drum_pattern": drum_pat,
-        "ranges": {k: rng(v) for k, v in parts.items() if k in ("bass", "vocals", "piano", "guitar", "other")},
+        "ranges": {stem: rng([n for k, v in parts.items() if k == stem or k.startswith(stem + "_") for n in v])
+                   for stem in ("bass", "vocals", "piano", "guitar", "other")},
         "note_counts": {k: len(v) for k, v in quantized.items()},
         "files": {"stems": stem_files, "midi": midi_files,
                   "all_midi": "MIDI/All Parts (quantized).mid",
@@ -288,7 +300,8 @@ def song_map_md(a: dict) -> str:
              "Live splits it into one track per part; click **Yes** if it asks to import tempo/time signature.")
     L.append("3. Select all files in `Audio/` and drag them to bar 1 (hold Cmd/Ctrl to put each on its own track). "
              "Turn **Warp off** on each clip: the files are already padded so the first downbeat lands on a bar line.")
-    L.append("4. Load a Drum Rack on Drums (C1 kick, D1 snare, F#1 hat), a bass synth on Bass, a pad/keys on Chords.")
+    L.append("4. Load a Drum Rack on Drums (C1 kick, D1 snare, F#1 hat), a bass synth on Bass, a lead on "
+             "Melody (topline), and keys/pads on Chords or the Harmony tracks.")
     L.append("5. Use the stems as reference, mute them as you replace each part with your own sound.")
     if a["lead_in_bars"]:
         L.append(f"\n_The song has {a['lead_in_bars']} bar(s) of lead-in before the first downbeat, so the first full bar is Ableton bar {1 + a['lead_in_bars']}._")
@@ -324,12 +337,25 @@ def song_map_md(a: dict) -> str:
 
     L.append("## Instruments\n")
     names = [s["name"] for s in a["sections"]]
-    L.append("| Part | Present | Tone | Range | " + " | ".join(names) + " |")
+    L.append("| Part | Sounds like | Tone | Range | " + " | ".join(names) + " |")
     L.append("|---|---|---|---|" + "---|" * len(names))
     for ins in a["instruments"]:
         cells = ["●" if ins["by_section"].get(n, 0) > 0.5 else ("◐" if ins["by_section"].get(n, 0) > 0.15 else "·") for n in names]
-        L.append(f"| {ins['label']} | {'yes' if ins['present'] else 'no'} | {ins['tone']} | {a['ranges'].get(ins['stem']) or ''} | " + " | ".join(cells) + " |")
+        if not ins["present"]:
+            continue
+        like = ", ".join(n["name"] + (" (maybe)" if n.get("weak") or n["confidence"] < 0.2 else "")
+                         for n in ins.get("names", [])) or "?"
+        L.append(f"| {ins['label']} | {like} | {ins['tone']} | {a['ranges'].get(ins['stem']) or ''} | " + " | ".join(cells) + " |")
     L.append("\n● playing most of the section · ◐ some of it · not playing\n")
+    changes = [(i["label"], sec, nm) for i in a["instruments"] if i["present"]
+               for sec, nm in (i.get("names_by_section") or {}).items() if nm]
+    if changes:
+        L.append("**What's playing by section** (instrument guesses from each stem)\n")
+        for s in a["sections"]:
+            items = [f"{lbl}: {', '.join(nm)}" for lbl, sec, nm in changes if sec == s["name"]]
+            if items:
+                L.append(f"- {s['name']}: " + "; ".join(items))
+        L.append("")
 
     if a["warnings"]:
         L.append("## Notes\n")
