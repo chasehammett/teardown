@@ -137,11 +137,95 @@ def _pll(env: np.ndarray, fps: float, start: float, period0: float, duration: fl
     return np.array(sorted(set(bwd[1:] + fwd)))
 
 
+def _smooth_beats(beats: np.ndarray, win: int = 7) -> np.ndarray:
+    """Players speed up and slow down gradually; beat-to-beat jitter comes from the tracker landing on
+    whichever note is nearest. Smooth the beat periods, then re-anchor to the detected beats."""
+    if len(beats) < win + 3:
+        return beats
+    from scipy.ndimage import median_filter, uniform_filter1d
+    per = np.diff(beats)
+    per_s = uniform_filter1d(median_filter(per, size=5, mode="nearest"), size=win, mode="nearest")
+    rebuilt = np.r_[0.0, np.cumsum(per_s)]
+    return rebuilt + float(np.median(beats - rebuilt))
+
+
+FAMILY_MARGIN = 0.12
+
+
+def _drum_tempo(env: np.ndarray, fps: float, t0: float, duration: float, drums: np.ndarray) -> float:
+    """Tempo for songs with drums, robust to the 2:3 / 3:4 and half/double locks common in EDM.
+
+    1. Family: among t0 x {1, 3/2, 2/3, 4/3, 3/4}, the tempo whose 8th-note grid explains the strong
+       drum hits best (above chance). An 8th grid can't contain a 3:2-related one, so this separates
+       families without the finer-grid bias a 16th grid has.
+    2. Octave: the reading nearest 130 BPM, unless the slower reading has a real backbeat (transcribed
+       snares on alternate beats), as in hip-hop or a ballad with drums. 127-151 keeps the fast reading
+       (dubstep/trap are counted at 140 even with a half-time feel).
+    On 36 GiantSteps tracks with corrected tempos: 29/36 exact vs 12/36 before; 20/20 on the band,
+    EDM-sample and real-track checks (tests/), including a drifting-tempo song."""
+    import librosa
+    t_env = np.arange(len(env)) / fps
+    pk = librosa.util.peak_pick(env, pre_max=3, post_max=3, pre_avg=10, post_avg=10, delta=0.05, wait=3)
+    if len(pk) < 16:
+        return t0
+    strong = t_env[pk][env[pk] > np.percentile(env[pk], 50)]
+    best = None
+    win = 8.0  # seconds: score the grid fit in short windows so a drifting tempo still fits
+    for m in (1, 1.5, 2 / 3, 4 / 3, 0.75):
+        c = t0 * m
+        while c > 180:
+            c /= 2
+        while c < 75:
+            c *= 2
+        b, _ = _comb_search(env, fps, c, duration)
+        sp = 60 / b / 2
+        scores = []
+        for w0 in np.arange(0, max(duration - win / 2, 1e-6), win / 2):
+            hs = strong[(strong >= w0) & (strong < w0 + win)]
+            if len(hs) < 6:
+                continue
+            phases = np.arange(0, sp, 0.004)
+            d = np.abs(((hs[None, :] - phases[:, None]) / sp) - np.round((hs[None, :] - phases[:, None]) / sp)) * sp
+            scores.append(float(np.max(np.mean(d < 0.025, axis=1))))
+        if not scores:
+            continue
+        score = float(np.mean(scores)) - min(1.0, 0.05 / sp)
+        if m == 1:
+            score += FAMILY_MARGIN  # only leave the direct reading for a clearly better fit
+        if best is None or score > best[0]:
+            best = (score, b)
+    if best is None:
+        return t0
+    fam = best[1]
+    levels = [fam * f for f in (0.5, 1, 2) if 55 <= fam * f <= 210]
+    fast = min(levels, key=lambda x: abs(np.log2(x / 130)))
+    slow = fast / 2
+    if slow >= 60 and not (127 <= fast <= 151):
+        from .transcribe import SNARE
+        from .transcribe import drums as transcribe_drums
+        d44 = librosa.resample(drums, orig_sr=ANALYSIS_SR, target_sr=44100)
+        sec = Grid(bpm=60.0, beats=np.arange(0, duration + 2, 1.0), beats_per_bar=4, tempo_stable=True,
+                   tempo_drift_ms=0)
+        hits = np.array([n.start for n in transcribe_drums(d44[None], sec) if n.pitch == SNARE])
+        if len(hits) >= 8:
+            b, ph = _comb_search(env, fps, slow, duration)
+            P = 60 / b
+            k = (hits - ph) / P
+            on = hits[np.abs(k - np.round(k)) * P < 0.04]
+            if len(on) >= 4 and len(on) / len(hits) >= 0.7:
+                par = np.round((on - ph) / P).astype(int) % 2
+                if max(np.mean(par == 0), np.mean(par == 1)) >= 0.75:
+                    return b
+    return fast
+
+
 def estimate(mix: np.ndarray, drums: Optional[np.ndarray], harmonic: np.ndarray,
-             duration: float) -> Grid:
+             duration: float, tempo_hint: Optional[float] = None, drum_gate: float = 0.15) -> Grid:
     """All inputs mono at ANALYSIS_SR."""
     sr = ANALYSIS_SR
-    perc_src = drums if drums is not None and np.abs(drums).mean() > 1e-4 else mix
+    # Only treat the song as having drums if the drum stem carries real energy (not separation bleed)
+    has_drums = drums is not None and float(np.sqrt(np.mean(drums ** 2))) > drum_gate * float(np.sqrt(np.mean(mix ** 2)) + 1e-12)
+    perc_src = drums if has_drums else mix
     fine_hop = 128
     fps = sr / fine_hop
     env = librosa.onset.onset_strength(y=perc_src, sr=sr, hop_length=fine_hop, aggregate=np.median)
@@ -164,8 +248,23 @@ def estimate(mix: np.ndarray, drums: Optional[np.ndarray], harmonic: np.ndarray,
     if not tempo0 or not np.isfinite(tempo0):
         tempo0 = 120.0
 
+    if has_drums and not tempo_hint:
+        tempo0 = _drum_tempo(env, fps, tempo0, duration, drums)
     bpm, phase = _comb_search(env, fps, tempo0, duration)
     period = 60.0 / bpm
+
+    # Tempo level (half / double). A user hint wins. Without drums, steady 8th-note accompaniment
+    # (piano left hand, strummed guitar) reads as the beat and doubles ballads; listeners tap slower
+    # to drumless music, so pick the level nearest ~90 BPM (i.e. 64-127).
+    target = tempo_hint if tempo_hint else (None if perc_src is not mix else 90.0)
+    if target:
+        levels = [bpm * f for f in (0.5, 1.0, 2.0, 1 / 3, 3.0) if 40 <= bpm * f <= 230]
+        best_level = min(levels, key=lambda x: abs(np.log2(x / target)))
+        if tempo_hint and abs(np.log2(best_level / tempo_hint)) > 0.12:
+            best_level = tempo_hint  # e.g. a 3:2 lock: trust the hint, the comb search refines it
+        if abs(best_level - bpm) > 1:
+            bpm, phase = _comb_search(env, fps, best_level, duration)
+            period = 60.0 / bpm
     fixed = np.arange(phase, duration + 1e-6, period)
 
     # Start the PLL at the beat sitting in the busiest 16-beat stretch (most reliable lock)
@@ -197,6 +296,8 @@ def estimate(mix: np.ndarray, drums: Optional[np.ndarray], harmonic: np.ndarray,
         beats = np.arange(phase, duration + 1e-6, period)
     else:
         beats = _pll(blended, fps, float(fixed[k]), period, duration) if blended is not env else followed
+        if not has_drums:  # with drums the follower sits on real hits; smoothing would blur them
+            beats = _smooth_beats(beats)
         # median local tempo is the most useful single number for a drifting song
         bpm = round(float(60.0 / np.median(np.diff(beats))), 1)
 

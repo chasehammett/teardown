@@ -232,3 +232,53 @@ def analyze(harmonic: np.ndarray, bass: Optional[np.ndarray], grid: Grid):
             c.roman = roman(r, q, key) + ("" if c.bass is None else "/" + spell(c.bass, key))
         del c._state, c._conf  # type: ignore[attr-defined]
     return key, merged, bc
+
+
+# Albrecht & Shanahan (2013) key profiles, from a corpus of popular and classical music
+AS_MAJOR = np.array([0.238, 0.006, 0.111, 0.006, 0.137, 0.094, 0.016, 0.214, 0.009, 0.080, 0.008, 0.081])
+AS_MINOR = np.array([0.220, 0.006, 0.104, 0.123, 0.019, 0.103, 0.012, 0.214, 0.062, 0.022, 0.061, 0.052])
+
+
+def key_from_notes(notes, chords: List[Chord]) -> Key:
+    """Key from accurately transcribed notes (piano model) plus the detected chords.
+
+    Duration-weighted pitch-class histogram vs Albrecht-Shanahan profiles, combined with the same
+    chord cues as detect_key (tonic-chord share, diatonic fit, opening/closing chord).
+    On 8 piano test pieces: 7/8 correct vs 4/8 for the chroma-based estimate."""
+    h = np.zeros(12)
+    for n in notes:
+        h[n.pitch % 12] += min(n.dur, 2.0)
+    ch = [c for c in chords if c.root is not None]
+    hist = np.zeros((12, 2))
+    for c in ch:
+        hist[c.root, 1 if c.quality in ("m", "m7", "dim") else 0] += c.beats
+    q = lambda c: (c.root, 1 if c.quality in ("m", "m7", "dim") else 0)
+    first, last = (q(ch[0]), q(ch[-1])) if ch else (None, None)
+    hh = hist / max(hist.sum(), 1e-9)
+    scores = []
+    for t in range(12):
+        for mode, prof, scale in (("major", AS_MAJOR, MAJOR_SCALE), ("minor", AS_MINOR, MINOR_SCALE)):
+            r = 0.75 * float(np.corrcoef(h, np.roll(prof, t))[0, 1]) if h.sum() else 0.0
+            tw = hh[t, 0] if mode == "major" else hh[t, 1]
+            diat = sum(hh[(t + d) % 12].sum() for d in scale)
+            want = (t, 0 if mode == "major" else 1)
+            r += 0.35 * tw + 0.6 * diat + (0.15 if first == want else 0) + (0.1 if last == want else 0)
+            scores.append((r, t, mode))
+    scores.sort(reverse=True)
+    best, second = scores[0], scores[1]
+    k = Key(tonic=best[1], mode=best[2], confidence=float(np.clip((best[0] - second[0]) * 4, 0, 1)), name="",
+            camelot=camelot(best[1], best[2]), alternatives=[])
+    k.name = f"{spell(k.tonic, k)} {k.mode}"
+    for sc in scores[1:3]:
+        kk = Key(sc[1], sc[2], 0, "", "", [])
+        k.alternatives.append(f"{spell(sc[1], kk)} {sc[2]}")
+    return k
+
+
+def respell(chords: List[Chord], key: Key) -> None:
+    """Recompute chord names and Roman numerals for a (new) key."""
+    for c in chords:
+        if c.root is None:
+            continue
+        c.name = spell(c.root, key) + c.quality + ("" if c.bass is None else "/" + spell(c.bass, key))
+        c.roman = roman(c.root, c.quality, key) + ("" if c.bass is None else "/" + spell(c.bass, key))

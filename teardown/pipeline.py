@@ -11,7 +11,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import audio as A
-from . import export, harmony, instruments, rhythm, separate, structure, tagging, transcribe
+from . import export, harmony, instruments, piano, rhythm, separate, structure, tagging, transcribe
 
 log = logging.getLogger(__name__)
 Progress = Callable[[float, str], None]
@@ -31,6 +31,7 @@ def _stem_cache(root: Path, wav: Path, model: str) -> Path:
 
 
 def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool = True, tags: bool = True,
+        naming: str = "auto", piano_mode: str = "auto", tempo_hint: Optional[float] = None,
         model: str = "htdemucs_6s", quantize_step: float = 0.25,
         progress: Optional[Progress] = None) -> dict:
     t0 = time.time()
@@ -72,10 +73,14 @@ def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool =
         harmonic = np.sum([mono[k] for k in harm_keys], axis=0) if harm_keys else mix_m
         if "bass" in mono and np.abs(harmonic).mean() < 0.05 * np.abs(mono["bass"]).mean():
             harmonic = harmonic + mono["bass"]  # bass-only arrangement: let it carry the harmony
-        grid = rhythm.estimate(mix_m, mono.get("drums"), harmonic, duration)
+        # Demucs drum stems separate cleanly (drumless songs ~0.002 of the mix, drum songs ~0.5); the HPSS
+        # fallback's percussive part always carries some attack energy, so it needs a lower bar.
+        gate = 0.15 if len(st) > 2 else 0.12
+        grid = rhythm.estimate(mix_m, mono.get("drums"), harmonic, duration, tempo_hint=tempo_hint, drum_gate=gate)
         if not grid.tempo_stable:
-            warnings.append(f"Tempo drifts (~{grid.tempo_drift_ms:.0f} ms). MIDI files carry a tempo map; "
-                            "import tempo when Live asks and keep Warp off on the audio.")
+            warnings.append(f"Tempo moves (~{grid.tempo_drift_ms:.0f} ms). Use 'All Parts (as played).mid' and say yes "
+                            "when Live asks to import tempo: the grid then follows the performance. Keep Warp off "
+                            "on the audio.")
         if grid.meter_confidence < 0.15:
             warnings.append("Time signature was a close call; 4/4 was assumed.")
 
@@ -90,6 +95,34 @@ def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool =
         p(0.72, "Profiling instruments")
         inst = instruments.analyze(mono, grid, sections)
         present = {d["stem"] for d in inst if d["present"]}
+
+        parts, qparts, controls = {}, {}, {}
+        drum_pat = {}
+        nbars = max(1, len(grid.beats) // grid.beats_per_bar)
+        if "drums" in st and "drums" in present:
+            p(0.725, "Transcribing drums")
+            raw = transcribe.drums(st["drums"], grid)
+            parts["drums"] = raw
+            qparts["drums"] = transcribe.fill_masked_hats(transcribe.quantize(raw, quantize_step),
+                                                          grid.beats_per_bar)
+            drum_pat = transcribe.drum_pattern(qparts["drums"], grid.beats_per_bar, nbars)
+
+        # Dance-music section names (Intro / Build / Drop / Breakdown / Outro) for four-on-the-floor
+        # tracks and tracks without a prominent sung vocal; verse/chorus names otherwise.
+        style = naming if naming != "auto" else structure.naming_style(inst, qparts.get("drums"), grid)
+        if style == "edm":
+            bars_of = {x.name: x.bars for x in sections}
+            sections, renamed = structure.edm_names(sections, inst)
+            for d in inst:  # bar-weighted activity for merged sections
+                acc: dict = {}
+                for k, v in d["by_section"].items():
+                    nk = renamed.get(k, k)
+                    w = bars_of.get(k, 1)
+                    acc.setdefault(nk, [0.0, 0])
+                    acc[nk][0] += v * w
+                    acc[nk][1] += w
+                d["by_section"] = {k: round(t / max(1, c), 2) for k, (t, c) in acc.items()}
+        result_style = style
 
         inst_names = {}
         if tags and len(st) > 2 and tagging.available():
@@ -109,25 +142,53 @@ def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool =
                 log.warning("instrument naming failed: %s", e)
                 warnings.append(f"Instrument naming skipped ({type(e).__name__}).")
 
-        parts, qparts = {}, {}
-        drum_pat = {}
-        nbars = max(1, len(grid.beats) // grid.beats_per_bar)
-        if "drums" in st and "drums" in present:
-            p(0.78, "Transcribing drums")
-            raw = transcribe.drums(st["drums"], grid)
-            parts["drums"] = raw
-            qparts["drums"] = transcribe.fill_masked_hats(transcribe.quantize(raw, quantize_step),
-                                                          grid.beats_per_bar)
-            drum_pat = transcribe.drum_pattern(qparts["drums"], grid.beats_per_bar, nbars)
-
         if transcribe.basic_pitch_available():
             pitched = [k for k in ("bass", "vocals", "piano", "guitar", "other") if k in st and k in present]
             changes = [c.start_beat for c in chords]
+            share = {k: float(np.sqrt(np.mean(A.mono(v) ** 2))) for k, v in st.items()}
+            tot = sum(share.values()) + 1e-12
+            share = {k: v / tot for k, v in share.items()}
+            # Which audio is piano? Demucs' piano stem is its weakest, so also trust the instrument
+            # tagger: on the whole mix (solo / piano-led songs) and on each stem (keys inside a band).
+            piano_ok = piano.available() and piano_mode != "off"
+            piano_led = False
+            keys_stems = []
+            if piano_ok:
+                no_band = not ({"drums", "vocals"} & present)
+                mix_piano = 0.0
+                if piano_mode == "auto" and no_band and tags and tagging.available():
+                    try:
+                        mix_piano = tagging.piano_score(mix)
+                    except Exception as e:
+                        log.warning("piano check failed: %s", e)
+                piano_led = piano_mode == "on" or share.get("piano", 0) >= 0.6 or (no_band and mix_piano >= 0.25)
+                keys_stems = [d["stem"] for d in inst if d["stem"] in ("piano", "other", "guitar")
+                              and d["present"] and d.get("names") and not d["names"][0].get("weak")
+                              and d["names"][0]["label"] in tagging.PIANO_LABELS]
+                if "piano" in pitched and "piano" not in keys_stems:
+                    keys_stems.append("piano")
+            use_piano_model = piano_led or bool(keys_stems)
+            if piano_led:
+                # Solo / piano-led recording: what's left in the other stems is piano spill, not parts
+                pitched = ["piano"] + [k for k in pitched if k not in ("piano", "other", "bass", "guitar")
+                                       or (k != "piano" and share.get(k, 0) >= 0.2 and k not in ("other", "bass"))]
+            elif keys_stems:
+                pitched = ["piano"] + [k for k in pitched if k not in keys_stems]
             for i, k in enumerate(pitched):
                 p(0.80 + 0.14 * i / max(1, len(pitched)), f"Transcribing {k} to MIDI")
-                for name, raw in transcribe.pitched_parts(k, st[k], grid, work, changes).items():
+                if k == "piano" and use_piano_model:
+                    src = mix if piano_led else np.sum([st[x] for x in keys_stems], axis=0)
+                    got, cc = piano.parts(src, grid, progress=lambda f: p(0.80, f"Downloading piano model {int(f * 100)}%"))
+                    controls["piano"] = cc
+                else:
+                    got = transcribe.pitched_parts(k, st[k], grid, work, changes)
+                for name, raw in got.items():
                     parts[name] = raw
                     qparts[name] = transcribe.quantize(raw, quantize_step)
+            if parts.get("piano"):
+                # accurate piano notes give a better key than chroma (7/8 vs 4/8 on piano tests)
+                key = harmony.key_from_notes(parts["piano"], chords)
+                harmony.respell(chords, key)
             mel = transcribe.topline(parts)
             if mel:
                 parts["melody"] = mel
@@ -137,11 +198,13 @@ def run(src: Path, out_root: Path, title: Optional[str] = None, *, stems: bool =
 
         p(0.95, "Writing Ableton bundle")
         result = export.build(out_dir, title, mix, st, grid, key, chords, sections, inst, parts, qparts,
-                              drum_pat, duration, warnings, inst_names)
+                              drum_pat, duration, warnings, inst_names, controls)
         result["elapsed_s"] = round(time.time() - t0, 1)
+        result["naming"] = result_style
         import json as _json
         saved = _json.loads((out_dir / "analysis.json").read_text())
         saved["elapsed_s"] = result["elapsed_s"]
+        saved["naming"] = result_style
         (out_dir / "analysis.json").write_text(_json.dumps(saved, indent=2))
         result["out_dir"] = str(out_dir)
         p(1.0, "Done")

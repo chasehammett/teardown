@@ -23,6 +23,11 @@ def main(argv=None):
     a.add_argument("--model", default="htdemucs_6s", help="Demucs model (htdemucs_6s, htdemucs, htdemucs_ft)")
     a.add_argument("--grid", type=float, default=0.25, help="quantize step in beats (0.25 = 16ths)")
     a.add_argument("--no-tags", action="store_true", help="skip instrument naming")
+    a.add_argument("--piano", choices=["auto", "on", "off"], default="auto",
+                   help="piano transcription: on = this is a piano recording; auto detects it")
+    a.add_argument("--tempo-hint", type=float, help="rough tempo in BPM if the detected one is half/double")
+    a.add_argument("--naming", choices=["auto", "edm", "song"], default="auto",
+                   help="section names: edm (Intro/Build/Drop/Breakdown) or song (Verse/Chorus); auto picks")
 
     s = sub.add_parser("serve", help="run the web UI + extension endpoint")
     s.add_argument("--host", default="127.0.0.1")
@@ -35,7 +40,7 @@ def main(argv=None):
 
     if args.cmd == "analyze":
         from .pipeline import run
-        res = run(args.input, args.out, args.title, stems=not args.no_stems, tags=not args.no_tags,
+        res = run(args.input, args.out, args.title, stems=not args.no_stems, tags=not args.no_tags, naming=args.naming, piano_mode=args.piano, tempo_hint=args.tempo_hint,
                   model=args.model, quantize_step=args.grid)
         print(f"\n{res['title']}: {res['key']['name']} ({res['key']['camelot']}), {res['bpm']} BPM, "
               f"{res['time_signature']}")

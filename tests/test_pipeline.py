@@ -100,3 +100,23 @@ def test_part_transcription(tmp_path):
     chorus_truth = [x for x in notes["melody"] if 48 <= x[0] < 80 or 112 <= x[0] < 144]
     assert f1(parts["other_lead"], chorus_truth) >= 0.85
     assert f1(parts["other_harmony"], notes["pad"]) >= 0.85
+
+
+@pytest.mark.skipif(os.environ.get("TEARDOWN_FULL") != "1", reason="downloads the piano model; set TEARDOWN_FULL=1")
+@pytest.mark.parametrize("args", [dict(bpm=72), dict(bpm=72, drift=6, transpose=3, minor=True), dict(bpm=112, transpose=-2)])
+def test_piano_song(tmp_path, args):
+    """Solo piano: tempo (no ballad doubling), beats, smooth tempo map, notes."""
+    import make_piano_song
+    import piano_eval
+    a = dict(bpm=76, drift=0.0, transpose=0, minor=False, bars=24, seed=3)
+    a.update(args)
+    wav = tmp_path / "piano.wav"
+    make_piano_song.main(wav, a["bpm"], a["drift"], a["transpose"], a["minor"], a["bars"], a["seed"])
+    res = run(wav, tmp_path / "out", "piano", tags=False, piano_mode="on")
+    assert piano_eval.main(str(wav.with_suffix(".truth.json")), res["out_dir"]) in (0, 1)
+    truth = json.loads(wav.with_suffix(".truth.json").read_text())
+    import numpy as np
+    true_bpm = 60 / float(np.median(np.diff(truth["beat_times"])))
+    assert abs(res["bpm"] / true_bpm - 1) < 0.03
+    est, _ = piano_eval.kit_notes_seconds(Path(res["out_dir"]))
+    assert piano_eval.note_f1(est, [tuple(x) for x in truth["notes_s"]])[2] >= 0.85

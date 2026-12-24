@@ -53,6 +53,8 @@ class UrlJob(BaseModel):
     url: str
     title: Optional[str] = None
     stems: bool = True
+    piano: str = "auto"
+    tempo_hint: Optional[float] = None
 
 
 def capabilities() -> dict:
@@ -69,7 +71,9 @@ def capabilities() -> dict:
         dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
     except Exception:
         pass
+    from . import piano as _piano
     return {"version": __version__, "demucs": demucs_available(), "basic_pitch": basic_pitch_available(),
+            "piano": _piano.available(),
             "url_import": ytdlp, "ffmpeg": shutil.which("ffmpeg") is not None, "device": dev}
 
 
@@ -116,7 +120,9 @@ def create_app(library: Path) -> FastAPI:
                 def prog(f, m):
                     job.progress, job.message = float(f), m
 
-                res = run(job.path, library, job.title, stems=job.options.get("stems", True), progress=prog)
+                res = run(job.path, library, job.title, stems=job.options.get("stems", True),
+                          piano_mode=job.options.get("piano", "auto"), tempo_hint=job.options.get("tempo_hint"),
+                          progress=prog)
                 job.result = Path(res["out_dir"]).name
                 job.status, job.progress, job.message = "done", 1.0, "Done"
             except Exception as e:  # surface the real error to the UI
@@ -141,7 +147,8 @@ def create_app(library: Path) -> FastAPI:
 
     @app.post("/api/jobs")
     async def upload(file: UploadFile = File(...), title: Optional[str] = Form(None),
-                     stems: bool = Form(True)):
+                     stems: bool = Form(True), piano: str = Form("auto"),
+                     tempo_hint: Optional[float] = Form(None)):
         ext = Path(file.filename or "").suffix.lower()
         if ext not in AUDIO_EXT:
             raise HTTPException(400, f"Unsupported file type '{ext}'. Use mp3, wav, flac, m4a, ogg...")
@@ -151,7 +158,8 @@ def create_app(library: Path) -> FastAPI:
             shutil.copyfileobj(file.file, f)
         t = title or Path(file.filename).stem
         return enqueue(Job(id=uuid.uuid4().hex[:10], title=t, source=file.filename or "upload", path=dst,
-                           options={"stems": stems, "title": title}))
+                           options={"stems": stems, "title": title, "piano": piano,
+                                    "tempo_hint": tempo_hint or None}))
 
     @app.post("/api/jobs/url")
     def from_url(body: UrlJob):
@@ -160,7 +168,8 @@ def create_app(library: Path) -> FastAPI:
         if not body.url.startswith(("http://", "https://")):
             raise HTTPException(400, "Not a web URL")
         return enqueue(Job(id=uuid.uuid4().hex[:10], title=body.title or body.url, source=body.url,
-                           url=body.url, options={"stems": body.stems, "title": body.title}))
+                           url=body.url, options={"stems": body.stems, "title": body.title, "piano": body.piano,
+                                                  "tempo_hint": body.tempo_hint}))
 
     @app.get("/api/jobs")
     def list_jobs():

@@ -27,7 +27,8 @@ def part_order(keys, names: Dict[str, str] | None = None):
     names: optional {stem: instrument name} from the instrument tagger, e.g. {"other": "Strings"}."""
     names = names or {}
     word = lambda stem: names.get(stem) or STEM_WORD.get(stem, stem.title())
-    out = [("drums", "Drums"), ("bass", "Bass"), ("melody", "Melody (topline)"), ("vocals", "Lead Vocal")]
+    out = [("drums", "Drums"), ("bass", "Bass"), ("melody", "Melody (topline)"), ("vocals", "Lead Vocal"),
+           ("piano", f"{word('piano')} (all notes)")]
     for stem in ("other", "piano", "guitar"):
         out.append((f"{stem}_lead", f"{word(stem)} Lead"))
     out.append(("chords", "Chords"))
@@ -39,9 +40,28 @@ def part_order(keys, names: Dict[str, str] | None = None):
 
 
 
-def lead_in_beats(grid: Grid) -> float:
-    """Whole bars placed before the first downbeat so pickups/intros fit on the grid."""
-    b0 = float(grid.time_to_beat(0.0))
+def music_start(mix: np.ndarray, first_note: float | None = None) -> float:
+    """When the music starts: the first moment clearly above the file's own opening noise floor
+    (room hiss, tape noise), never later than the first transcribed note."""
+    y = A.mono(mix)
+    hop = 512
+    if len(y) < 2048 + hop * 4:
+        return 0.0
+    frames = np.lib.stride_tricks.sliding_window_view(y[: len(y) // hop * hop], 2048)[::hop]
+    rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1)) + 1e-12
+    db = 20 * np.log10(rms / rms.max())
+    opening = db[: max(1, int(3.0 * A.SR / hop))]
+    thr = max(-45.0, float(np.percentile(opening, 5)) + 15.0)
+    above = np.nonzero(db > thr)[0]
+    t = above[0] * hop / A.SR if len(above) else 0.0
+    if first_note is not None:
+        t = min(t, first_note - 0.1)
+    return max(0.0, t - 0.03)
+
+
+def lead_in_beats(grid: Grid, start: float = 0.0) -> float:
+    """Whole bars placed before the first downbeat so a pickup that starts at `start` fits on the grid."""
+    b0 = float(grid.time_to_beat(start))
     if b0 > -0.02:
         return 0.0
     bars = math.ceil(-b0 / grid.beats_per_bar - 1e-6)
@@ -49,8 +69,9 @@ def lead_in_beats(grid: Grid) -> float:
 
 
 def audio_pad_seconds(grid: Grid, lead: float) -> float:
-    b0 = float(grid.time_to_beat(0.0))
-    return max(0.0, (b0 + lead) * grid.period)
+    """Seconds to add (positive) or trim (negative) at the start of the audio so that project beat 0
+    (= `lead` beats before the first downbeat) is the first sample of the exported files."""
+    return -float(grid.beat_to_time(-lead))
 
 
 def chord_notes(chords: List[Chord]) -> List[Note]:
@@ -96,10 +117,14 @@ def bass_guide(chords: List[Chord]) -> List[Note]:
     return out
 
 
-def _track(name: str, notes: List[Note], lead: float, channel: int = 0) -> mido.MidiTrack:
+def _track(name: str, notes: List[Note], lead: float, channel: int = 0, cc=None) -> mido.MidiTrack:
     tr = mido.MidiTrack()
     tr.append(mido.MetaMessage("track_name", name=name, time=0))
     ev = []
+    for beat, ctl, val in (cc or []):
+        at = int(round((beat + lead) * PPQ))
+        if at >= 0:
+            ev.append((at, 0, mido.Message("control_change", control=ctl, value=int(val), channel=channel)))
     for n in notes:
         s = int(round((n.start + lead) * PPQ))
         e = int(round((n.start + n.dur + lead) * PPQ))
@@ -164,9 +189,11 @@ def bars_table(chords: List[Chord], grid: Grid, nbars: int) -> List[List[str]]:
 def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarray], grid: Grid, key: Key,
           chords: List[Chord], sections: List[Section], instruments: List[dict],
           parts: Dict[str, List[Note]], quantized: Dict[str, List[Note]], drum_pat: dict,
-          duration: float, warnings: List[str], inst_names: Dict[str, str] | None = None) -> dict:
+          duration: float, warnings: List[str], inst_names: Dict[str, str] | None = None,
+          controls: Dict[str, list] | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
-    lead = lead_in_beats(grid)
+    starts = [float(grid.beat_to_time(min(n.start for n in v))) for v in parts.values() if v]
+    lead = lead_in_beats(grid, music_start(mix, min(starts) if starts else None))
     lead_bars = int(lead // grid.beats_per_bar)
     pad = audio_pad_seconds(grid, lead)
     tempo_map = not grid.tempo_stable
@@ -174,8 +201,9 @@ def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarra
 
     # ---- Audio ----
     pad_n = int(round(pad * A.SR))
+
     def padded(x):
-        return np.pad(x, ((0, 0), (pad_n, 0)))
+        return np.pad(x, ((0, 0), (pad_n, 0))) if pad_n >= 0 else x[:, -pad_n:]
     stem_files = {}
     A.write(out_dir / "Audio" / f"00 Reference Mix [{bpm_str} BPM].wav", padded(mix))
     for i, name in enumerate(["drums", "bass", "guitar", "piano", "other", "vocals"], start=1):
@@ -204,12 +232,18 @@ def build(out_dir: Path, title: str, mix: np.ndarray, stems: Dict[str, np.ndarra
         notes_q = quantized.get(key_name) or []
         if not notes_q:
             continue
+        # Drifting / rubato tempo: snapping to a wobbly grid moves notes off the audio; keep real timing
+        # (the tempo map in the file keeps it in sync in Live). Steady tempo: quantized.
+        part_notes = notes_q
+        if tempo_map and key_name in parts and key_name not in ("chords", "bass_guide", "drums"):
+            part_notes = parts[key_name]
         ch = 9 if key_name == "drums" else 0
         fn = f"MIDI/{n:02d} {label}.mid"
-        write_midi(out_dir / fn, [_conductor(grid, [], lead, tempo_map), _track(label, notes_q, lead, ch)])
+        cc = (controls or {}).get(key_name)
+        write_midi(out_dir / fn, [_conductor(grid, [], lead, tempo_map), _track(label, part_notes, lead, ch, cc)])
         midi_files[key_name] = fn
-        all_tracks.append(_track(label, notes_q, lead, ch))
-        all_raw.append(_track(label, parts.get(key_name) or notes_q, lead, ch))
+        all_tracks.append(_track(label, notes_q, lead, ch, cc))
+        all_raw.append(_track(label, parts.get(key_name) or notes_q, lead, ch, cc))
         n += 1
     write_midi(out_dir / "MIDI" / "All Parts (quantized).mid", all_tracks)
     write_midi(out_dir / "MIDI" / "All Parts (as played).mid", all_raw)
@@ -296,8 +330,13 @@ def song_map_md(a: dict) -> str:
 
     L.append("\n## Ableton setup\n")
     L.append(f"1. New Live Set. Set tempo to **{a['bpm']}** and time signature to **{a['time_signature']}**.")
-    L.append("2. In Arrangement View, drag `MIDI/All Parts (quantized).mid` onto an empty MIDI track at bar 1. "
-             "Live splits it into one track per part; click **Yes** if it asks to import tempo/time signature.")
+    if a["tempo_stable"]:
+        L.append("2. In Arrangement View, drag `MIDI/All Parts (quantized).mid` onto an empty MIDI track at bar 1. "
+                 "Live splits it into one track per part.")
+    else:
+        L.append("2. The tempo moves in this song. In Arrangement View, drag `MIDI/All Parts (as played).mid` onto an "
+                 "empty MIDI track at bar 1 and click **Yes** when Live asks to import tempo: the tempo map makes "
+                 "the grid follow the performance. (The quantized file is there too, snapped to that same grid.)")
     L.append("3. Select all files in `Audio/` and drag them to bar 1 (hold Cmd/Ctrl to put each on its own track). "
              "Turn **Warp off** on each clip: the files are already padded so the first downbeat lands on a bar line.")
     L.append("4. Load a Drum Rack on Drums (C1 kick, D1 snare, F#1 hat), a bass synth on Bass, a lead on "

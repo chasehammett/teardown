@@ -51,7 +51,7 @@ NAMES = {
     "Singing": "Vocal", "Male singing": "Male vocal", "Female singing": "Female vocal",
     "Child singing": "Child vocal", "Choir": "Choir", "Rapping": "Rap vocal",
     "Synthetic singing": "Processed vocal (auto-tune/vocoder)", "Humming": "Humming", "Whistling": "Whistling",
-    "Speech": "Spoken word",
+    "Speech": "Spoken vocal / sample",
 }
 
 MELODIC = ["Piano", "Electric piano", "Organ", "Electronic organ", "Hammond organ", "Harpsichord",
@@ -163,9 +163,10 @@ def _pick(stem: str, probs: np.ndarray, idx: Dict[str, int], thr: float, top: in
         out.append({"name": NAMES.get(l, l), "label": l, "confidence": round(p, 2)})
         if len(out) >= top:
             break
-    if not out and scored:  # always say *something*, flagged as a weak guess
+    if not out and scored and scored[0][0] >= 0.05:  # a weak guess, flagged; below 5% it's noise
         p, l = scored[0]
-        out.append({"name": NAMES.get(l, l), "label": l, "confidence": round(p, 2), "weak": True})
+        if l != "Scratching (performance technique)":
+            out.append({"name": NAMES.get(l, l), "label": l, "confidence": round(p, 2), "weak": True})
     return out
 
 
@@ -221,3 +222,18 @@ def short_name(stem: str, primary: Optional[str]) -> Optional[str]:
         return None
     s = primary.split(" (")[0]
     return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in s.split())
+
+
+PIANO_LABELS = ("Piano", "Electric piano", "Keyboard (musical)", "Harpsichord")
+
+
+def piano_score(audio: np.ndarray) -> float:
+    """How much a recording (or stem) sounds like piano/keys, 0..1 (max over piano-family labels)."""
+    import librosa
+    _, _, idx, _ = _load()
+    y16 = librosa.resample(A.mono(audio), orig_sr=A.SR, target_sr=SR).astype(np.float32)
+    ch = _chunks(y16, 0, len(y16) / SR, 4)
+    if not ch:
+        return 0.0
+    p = _probs(ch)
+    return float(max(p[idx[l]] for l in PIANO_LABELS if l in idx))

@@ -240,3 +240,81 @@ def _name_sections(labels, energy, segs) -> List[str]:
         seen[nm] += 1
         out.append(f"{nm} {seen[nm]}" if total[nm] > 1 else nm)
     return out
+
+
+def naming_style(instruments: List[dict], drum_notes, grid: Grid) -> str:
+    """'edm' for four-on-the-floor tracks or tracks without a prominent sung vocal, else 'song'."""
+    four_floor = False
+    if drum_notes:
+        kicks = {int(round(n.start)) for n in drum_notes if n.pitch == 36 and abs(n.start - round(n.start)) < 0.1}
+        beats_with_drums = {int(n.start) for n in drum_notes}
+        if beats_with_drums:
+            four_floor = len(kicks & beats_with_drums) / len(beats_with_drums) > 0.7
+    vocal = next((d for d in instruments if d["stem"] == "vocals"), None)
+    drums = next((d for d in instruments if d["stem"] == "drums"), None)
+    if not (drums and drums["present"]):  # dance names only make sense for music with drums
+        return "song"
+    if vocal is None:  # no vocal stem to judge from (no-stems mode)
+        return "edm" if four_floor else "song"
+    sung = bool(vocal["present"] and vocal["mix_share"] >= 0.08)
+    return "edm" if four_floor or not sung else "song"
+
+
+def edm_names(sections: List[Section], instruments: List[dict]):
+    """Dance-music names. Returns (new_sections, {old_name: new_name}); adjacent sections that end up
+    with the same role are merged into one."""
+    act = {d["stem"]: d["by_section"] for d in instruments}
+    drums = act.get("drums", {})
+    bass = act.get("bass", {})
+    old = [s.name for s in sections]
+    n = len(sections)
+    has_bass = "bass" in act
+    full = [drums.get(nm, 0) > 0.6 and (bass.get(nm, 0) > 0.4 if has_bass else True) for nm in old]
+    energy = [s.energy for s in sections]
+    names = [""] * n
+    if any(full):
+        top = max((i for i in range(n) if full[i]), key=lambda i: energy[i])
+        drop_e = energy[top]
+        # a drop needs something to drop *from*: a section without drums or clearly quieter
+        contrast = any((not full[i]) or energy[i] < 0.75 * drop_e for i in range(n))
+        for i, s in enumerate(sections):
+            if full[i] and (s.label == sections[top].label or energy[i] >= 0.92 * drop_e):
+                names[i] = "Drop" if contrast else "Main groove"
+    for i in range(n):
+        if not names[i] and drums.get(old[i], 0) < 0.4 and 0 < i < n - 1:
+            names[i] = "Breakdown"
+    for i in range(n):
+        if names[i]:
+            continue
+        if i + 1 < n and names[i + 1] == "Drop":
+            names[i] = "Build" if i > 0 else "Intro"
+        elif i == 0:
+            names[i] = "Intro"
+        elif i == n - 1:
+            names[i] = "Outro"
+        else:
+            names[i] = "Groove"
+    # merge runs of the same role
+    groups: List[List[int]] = []
+    for i in range(n):
+        prev = groups[-1][-1] if groups else None
+        if prev is not None and names[prev] == names[i] and (
+                sections[prev].label == sections[i].label or names[i] == "Main groove"):
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    from collections import Counter
+    total = Counter(names[g[0]] for g in groups)
+    seen: Counter = Counter()
+    new, mapping = [], {}
+    for g in groups:
+        role = names[g[0]]
+        seen[role] += 1
+        nm = f"{role} {seen[role]}" if total[role] > 1 else role
+        bars = sum(sections[i].bars for i in g)
+        e = sum(sections[i].energy * sections[i].bars for i in g) / max(1, bars)
+        new.append(Section(name=nm, label=sections[g[0]].label, start_bar=sections[g[0]].start_bar, bars=bars,
+                           energy=float(e)))
+        for i in g:
+            mapping[old[i]] = nm
+    return new, mapping

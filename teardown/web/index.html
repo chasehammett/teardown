@@ -134,6 +134,8 @@
         <button class="btn" id="go">Go</button>
       </div>
       <label class="opt"><input type="checkbox" id="stems" checked> Separate stems (slower, much better)</label>
+      <label class="opt"><input type="checkbox" id="piano"> It's a piano song (force the piano model)</label>
+      <label class="opt">Tempo hint <input type="text" id="tempohint" placeholder="optional, e.g. 140" style="flex:none;width:110px;padding:4px 8px"> BPM</label>
     </div>
     <div id="jobsWrap" style="display:none"><div class="section-h">In progress</div><div class="list" id="jobs" style="flex:none"></div></div>
     <div class="section-h">Library</div>
@@ -164,7 +166,7 @@ async function init() {
   const h = await api("/api/health");
   $("#ver").textContent = "v" + h.version;
   const pill = (ok, label, tip) => `<span class="pill ${ok ? "on" : "off"}" title="${esc(tip)}">${ok ? "●" : "○"} ${label}</span>`;
-  $("#caps").innerHTML = pill(h.demucs, "stems", "Demucs stem separation") + pill(h.basic_pitch, "midi", "Basic Pitch transcription") +
+  $("#caps").innerHTML = pill(h.demucs, "stems", "Demucs stem separation") + pill(h.basic_pitch, "midi", "Basic Pitch transcription") + pill(h.piano, "piano", "Piano transcription model") +
     pill(h.url_import, "links", "yt-dlp URL import") + pill(h.ffmpeg, "ffmpeg", "audio decoding") + `<span class="pill">${esc(h.device)}</span>`;
   if (!h.demucs) $("#stems").checked = false;
   await refreshLib();
@@ -211,6 +213,8 @@ async function submitFile(f) {
   const fd = new FormData();
   fd.append("file", f);
   fd.append("stems", $("#stems").checked);
+  fd.append("piano", $("#piano").checked ? "on" : "auto");
+  if (parseFloat($("#tempohint").value)) fd.append("tempo_hint", parseFloat($("#tempohint").value));
   try { await api("/api/jobs", { method: "POST", body: fd }); } catch (e) { alert(e.message); }
   setTimeout(pollJobs, 200);
 }
@@ -219,7 +223,8 @@ async function submitUrl() {
   if (!url) return;
   try {
     await api("/api/jobs/url", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, stems: $("#stems").checked }) });
+      body: JSON.stringify({ url, stems: $("#stems").checked, piano: $("#piano").checked ? "on" : "auto",
+                             tempo_hint: parseFloat($("#tempohint").value) || null }) });
     $("#url").value = "";
   } catch (e) { alert(e.message); }
   setTimeout(pollJobs, 200);
@@ -348,7 +353,7 @@ function render() {
     <div class="two">${drums}
       <div class="card"><h2>Rebuild in Ableton</h2><ol class="steps">
         <li>New Live Set at <b>${a.bpm} BPM</b>, <b>${esc(a.time_signature)}</b>.</li>
-        <li>Drag <b>All Parts (quantized).mid</b> into Arrangement at bar 1. Live makes one track per part${a.tempo_stable ? "" : "; say <b>Yes</b> to importing tempo"}.</li>
+        <li>Drag <b>${a.tempo_stable ? "All Parts (quantized).mid" : "All Parts (as played).mid"}</b> into Arrangement at bar 1. Live makes one track per part${a.tempo_stable ? "" : "; say <b>Yes</b> to importing tempo so the grid follows the performance"}.</li>
         <li>Drag the <b>Audio</b> stems to bar 1, one per track, and turn <b>Warp off</b>. They're pre-padded to the grid.</li>
         <li>Drum Rack on Drums (C1 kick, D1 snare, F#1 hat). Your own sounds on Bass, <b>Melody</b> (the song's topline), and <b>Chords</b> or the <b>Harmony</b> tracks.</li>
         <li>Mute each stem as you replace it with your own part.</li>

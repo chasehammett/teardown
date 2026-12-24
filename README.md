@@ -14,6 +14,7 @@ Drop in a track (or send one from YouTube, SoundCloud or Bandcamp with the brows
   - **Lead Vocal** and one **Lead** per instrument stem (e.g. "Synth Lead") when that stem carries a line
   - **Chords** (detected, voice-led) and one **Harmony** part per instrument stem (the pads/comping with the lead taken out)
   - **Bass**, **Drums** (mapped to a Drum Rack) and a **Bass Guide** of chord roots
+- **Piano songs**: a dedicated piano transcription model (with velocities and sustain pedal) for piano and keys
 - **Main drum groove** as a 16-step grid
 
 Everything is written as an **Ableton-ready kit**: the stems are padded so the first downbeat lands exactly on a bar line, and every MIDI file is on the same grid, so they line up the moment you drop them in.
@@ -50,6 +51,9 @@ Docker (CPU only): `docker compose up --build`, library goes to `~/Music/Teardow
 3. **Browser extension**: one click on the page you're listening to.
 4. **Command line**: `teardown analyze song.mp3` (add `--no-stems` for a fast rough pass).
 
+Options (also in the app): `--piano on` when you know it's a piano recording, `--tempo-hint 140` if a tempo
+comes out half or double what you hear, `--naming edm|song` to force section names.
+
 Spotify and Apple Music streams are DRM-protected and can't be captured. Use a file you own or a public link.
 
 ### Browser extension (Chrome, Edge, Brave, Arc)
@@ -81,18 +85,21 @@ MIDI/01 Drums.mid  02 Bass.mid  03 Melody (topline).mid  04 Lead Vocal.mid
 4. Drums are mapped C1 kick, D1 snare, F#1 hat, so a default Drum Rack plays them.
 5. Use the stems as a guide and mute each one as you replace it with your own sound.
 
-Songs that drift in tempo (live drummers) get a tempo map in the MIDI so the parts follow the original performance.
+Songs that drift in tempo (live drummers, rubato piano) get a tempo map in the MIDI so the grid follows the
+performance; for those, drag `All Parts (as played).mid` and say yes to importing tempo. The kit starts at the
+music, not after the file's leading silence.
 
 ## How it works
 
 | Step | Method |
 |---|---|
 | Stems | Demucs `htdemucs_6s` (falls back to a harmonic/percussive split without PyTorch) |
-| Tempo + beats | Tempo level from the full mix, exact tempo and phase by comb search on the drum stem, then a phase-locked tracker for drifting tempos, with beat positions snapped to the measured attack |
+| Tempo + beats | Exact tempo and phase by comb search on the drum stem. With drums: the tempo family whose 8th-note grid fits the hits (fixes 2:3 / 3:4 locks), octave nearest 130 BPM unless the slower reading has a real snare backbeat. Without drums: the octave nearest 90 BPM (stops ballads reading double-time). A phase-locked tracker follows drifting tempos; for drumless music its beat-to-beat jitter is smoothed so the tempo map moves like a player does |
 | Downbeats + meter | Kick/bass onsets and harmonic change scored against each beat phase, 3/4 vs 4/4 |
 | Key | Krumhansl-Kessler profile + diatonic fit of the detected chords + opening/closing chord |
 | Chords | Beat-synchronous chroma (C3 and up, from non-bass stems) matched to 96 chord templates, bass stem for roots and inversions, HMM smoothing with a diatonic prior |
 | Form | 4-bar phrases compared by chord sequence, instrumentation and timbre, then grouped; repeats get the same letter and are named Verse/Chorus/etc. by repetition and energy |
+| Piano MIDI | ByteDance high-resolution piano transcription on the piano stem, on any stem the tagger hears as piano/keys, or on the whole mix for solo piano. Velocities and sustain pedal (CC64) included |
 | Pitched MIDI | Spotify Basic Pitch (ONNX) per stem with per-stem decoding settings, then cleanup measured against ground truth: held notes that the model chops into pieces are re-joined (real re-attacks sit on the 8th grid, fragments don't), quiet overtone ghosts an octave/12th above a louder note are dropped, and bass notes split without an audible attack are re-joined |
 | Melody vs chords | In each instrument stem, sustained chord blocks stay harmony; the single most melodic line through the rest is found by weighted interval scheduling (confidence, register, stepwise motion). The topline takes the vocal first and fills gaps with instrumental leads |
 | Instrument names | Audio Spectrogram Transformer trained on AudioSet, run on the loudest stretches of each isolated stem and on each section, restricted to labels that fit the stem (a bass stem picks between electric, upright and synth bass) |
@@ -121,6 +128,23 @@ Note-level MIDI (a note counts when pitch matches and it starts within a 16th of
 | Isolated vocal line | 1.00 | |
 
 The drifting-tempo song tracks 94% of beats within 35 ms; all misses are in its drumless intro and outro.
+
+**Real piano** (MAESTRO test set, first 60 s of 4 pieces, note onset within 50 ms):
+
+| | Before | Now |
+|---|---|---|
+| Note F1 (as played) | 0.52 to 0.73 | 0.96 to 0.99 |
+| Notes found (recall) | 31% to 59% | 95% to 99% |
+| Recall in the first 5 s | 40% to 69% | 88% to 97% |
+
+**Synthetic piano songs** (ballad at 72, rubato ballad, pop at 112 and 96 with drift): tempo 4/4 (ballads
+used to read 144), every beat within 50 ms, tempo maps as smooth as the performance (they used to jump
+4-5 BPM per beat), notes 0.91 to 0.97 F1, key 3/4.
+
+**EDM tempo** (36 GiantSteps tracks with corrected tempo annotations, weighted toward drum & bass, dubstep,
+breaks and hip-hop): 29/36 exact, up from 12/36, and 20/20 on the band test songs, the 12-track EDM sample
+and the real CC tracks. The tempo rule was
+designed on half of these and confirmed on the other half before being applied to all.
 
 ```bash
 python tests/make_test_song.py /tmp/t.wav --bpm 93.5 --major --transpose -5
