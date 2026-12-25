@@ -27,7 +27,7 @@ async function watch(jobId) {
   $("bar").style.display = "block";
   const poll = async () => {
     try {
-      const j = await (await fetch(`${server}/api/jobs/${jobId}`)).json();
+      const j = await (await fetch(`${server}/api/jobs/${jobId}`, { headers: await authHeaders() })).json();
       $("fill").style.width = Math.round((j.status === "done" ? 1 : j.progress) * 100) + "%";
       if (j.status === "error") { setMsg(j.error, true); return; }
       if (j.status === "done") {
@@ -57,6 +57,8 @@ $("send").onclick = async () => {
 
 $("openApp").onclick = async () => chrome.tabs.create({ url: await getServer() });
 $("server").onchange = async e => { await chrome.storage.sync.set({ server: e.target.value.trim() || DEFAULT_SERVER }); checkServer(); };
+$("password").onchange = async e => { await chrome.storage.sync.set({ password: e.target.value }); checkServer(); };
+chrome.storage.sync.get({ password: "" }).then(({ password }) => { $("password").value = password; });
 
 (async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -69,7 +71,7 @@ $("server").onchange = async e => { await chrome.storage.sync.set({ server: e.ta
   const { lastJob } = await chrome.storage.local.get("lastJob");
   if (lastJob) {
     try {
-      const j = await (await fetch(`${await getServer()}/api/jobs/${lastJob}`)).json();
+      const j = await (await fetch(`${await getServer()}/api/jobs/${lastJob}`, { headers: await authHeaders() })).json();
       if (j.status && j.status !== "done" && j.status !== "error") { setMsg(j.message); watch(lastJob); }
     } catch {}
   }

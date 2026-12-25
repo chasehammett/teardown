@@ -4,7 +4,10 @@ Runs on 127.0.0.1 only. Jobs run one at a time on a worker thread (stem separati
 """
 from __future__ import annotations
 
+import base64
+import hmac
 import json
+import os
 import logging
 import queue
 import shutil
@@ -77,17 +80,53 @@ def capabilities() -> dict:
             "url_import": ytdlp, "ffmpeg": shutil.which("ffmpeg") is not None, "device": dev}
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    v = os.environ.get(name)
+    return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
+
+
 def create_app(library: Path) -> FastAPI:
+    """Settings (environment variables) for running it on a server:
+    TEARDOWN_PASSWORD      require this password (HTTP Basic auth, any username). Unset = open (local use).
+    TEARDOWN_URL_IMPORT    0 to turn off link import (default on).
+    TEARDOWN_MAX_UPLOAD_MB largest upload accepted (default 200).
+    TEARDOWN_KEEP_DAYS     delete kits older than this many days (default 0 = keep forever).
+    """
     library = Path(library).expanduser()
     library.mkdir(parents=True, exist_ok=True)
     app = FastAPI(title="Teardown", version=__version__)
     jobs: Dict[str, Job] = {}
     q: "queue.Queue[str]" = queue.Queue()
     caps = capabilities()
+    password = os.environ.get("TEARDOWN_PASSWORD") or None
+    max_upload = int(float(os.environ.get("TEARDOWN_MAX_UPLOAD_MB", "200")) * 1024 * 1024)
+    keep_days = float(os.environ.get("TEARDOWN_KEEP_DAYS", "0"))
+    if not _env_flag("TEARDOWN_URL_IMPORT", True):
+        caps["url_import"] = False
 
     # The extension calls from chrome-extension://<id>. Web pages are not allowed to drive the API.
     app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(chrome-extension|moz-extension)://.*$",
-                       allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"])
+                       allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type", "Authorization"])
+
+    @app.middleware("http")
+    async def auth_guard(request: Request, call_next):
+        # Password gate for server deployments. /api/health stays open for uptime checks.
+        if password and request.method != "OPTIONS" and request.url.path != "/api/health":
+            ok = False
+            h = request.headers.get("authorization", "")
+            if h.lower().startswith("basic "):
+                try:
+                    _, _, given = base64.b64decode(h[6:]).decode("utf-8", "replace").partition(":")
+                    ok = hmac.compare_digest(given.encode(), password.encode())
+                except Exception:
+                    ok = False
+            if not ok:
+                return JSONResponse({"detail": "password required"}, status_code=401,
+                                    headers={"WWW-Authenticate": 'Basic realm="Teardown"'})
+        if request.method == "POST" and int(request.headers.get("content-length") or 0) > max_upload:
+            return JSONResponse({"detail": f"file too large (limit {max_upload // (1024 * 1024)} MB)"},
+                                status_code=413)
+        return await call_next(request)
 
     @app.middleware("http")
     async def origin_guard(request: Request, call_next):
@@ -135,6 +174,24 @@ def create_app(library: Path) -> FastAPI:
 
     threading.Thread(target=worker, daemon=True).start()
 
+    def janitor():
+        # Server housekeeping: drop old kits and stale cached stems so the disk doesn't fill up.
+        while keep_days > 0:
+            cutoff = time.time() - keep_days * 86400
+            for d in list(library.iterdir()):
+                try:
+                    if d.name == ".cache":
+                        for f in d.iterdir():
+                            if f.stat().st_mtime < cutoff:
+                                f.unlink(missing_ok=True)
+                    elif d.stat().st_mtime < cutoff:
+                        shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
+                except FileNotFoundError:
+                    pass
+            time.sleep(3600)
+
+    threading.Thread(target=janitor, daemon=True).start()
+
     def enqueue(job: Job):
         jobs[job.id] = job
         q.put(job.id)
@@ -143,7 +200,10 @@ def create_app(library: Path) -> FastAPI:
     # ---------------- API ----------------
     @app.get("/api/health")
     def health():
-        return {"ok": True, **caps, "library": str(library), "queued": q.qsize()}
+        out = {"ok": True, **caps, "queued": q.qsize(), "auth": bool(password)}
+        if not password:
+            out["library"] = str(library)
+        return out
 
     @app.post("/api/jobs")
     async def upload(file: UploadFile = File(...), title: Optional[str] = Form(None),
@@ -154,8 +214,18 @@ def create_app(library: Path) -> FastAPI:
             raise HTTPException(400, f"Unsupported file type '{ext}'. Use mp3, wav, flac, m4a, ogg...")
         d = Path(tempfile.mkdtemp(prefix="teardown_upload_"))
         dst = d / f"upload{ext}"
+        size = 0
         with open(dst, "wb") as f:
-            shutil.copyfileobj(file.file, f)
+            while True:
+                chunk = file.file.read(1 << 20)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_upload:
+                    f.close()
+                    shutil.rmtree(d, ignore_errors=True)
+                    raise HTTPException(413, f"file too large (limit {max_upload // (1024 * 1024)} MB)")
+                f.write(chunk)
         t = title or Path(file.filename).stem
         return enqueue(Job(id=uuid.uuid4().hex[:10], title=t, source=file.filename or "upload", path=dst,
                            options={"stems": stems, "title": title, "piano": piano,
@@ -164,7 +234,9 @@ def create_app(library: Path) -> FastAPI:
     @app.post("/api/jobs/url")
     def from_url(body: UrlJob):
         if not caps["url_import"]:
-            raise HTTPException(400, "URL import needs yt-dlp: pip install yt-dlp")
+            raise HTTPException(400, "Link import is turned off on this server. Upload the audio file instead."
+                                if not _env_flag("TEARDOWN_URL_IMPORT", True) else
+                                "URL import needs yt-dlp: pip install yt-dlp")
         if not body.url.startswith(("http://", "https://")):
             raise HTTPException(400, "Not a web URL")
         return enqueue(Job(id=uuid.uuid4().hex[:10], title=body.title or body.url, source=body.url,

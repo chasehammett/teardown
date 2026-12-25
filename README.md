@@ -154,6 +154,32 @@ python tests/evaluate.py /tmp/t.truth.json "/tmp/out/t - Teardown"
 
 Synthetic songs are cleaner than real mixes. On real recordings expect solid tempo, key, form, drums and bass, a usable melody, and chords that are right most of the time but may pick an extension (maj7, sus) the band didn't play. Dense guitars still transcribe busier than played. Instrument names are best guesses from a general audio model: reliable for common sounds (drum kit, electric bass, acoustic guitar, piano, trumpet, strings), shakier for synths (a saw pad can read as "Organ"). Low-confidence names are shown greyed out. Treat the kit as a map to check by ear.
 
+## Running it on a server
+
+The Docker image ships with every model baked in (about 4.6 GB), so a fresh server never waits on downloads.
+It needs about **8 GB of RAM** (a run peaks around 2 GB on a 90-second song, more for long songs, plus the
+models held in memory) and benefits from more CPU cores: roughly 2 to 3 minutes per 90 seconds of audio on
+2 cores, faster with more. It can't run on serverless platforms like Vercel (memory, package size and
+job length).
+
+```bash
+docker build -t teardown .
+docker run -d -p 8765:8765 -v /srv/teardown:/library \
+  -e TEARDOWN_PASSWORD='choose-a-long-password' \
+  -e TEARDOWN_URL_IMPORT=0 -e TEARDOWN_KEEP_DAYS=30 teardown
+```
+
+| Setting | Default | |
+|---|---|---|
+| `TEARDOWN_PASSWORD` | unset (open) | Password for the whole site (browser prompt, any username). Set it on anything reachable from the internet. |
+| `TEARDOWN_URL_IMPORT` | `1` | `0` turns off link import. Video sites block most server IPs anyway; uploads always work. |
+| `TEARDOWN_MAX_UPLOAD_MB` | `200` | Largest upload accepted. |
+| `TEARDOWN_KEEP_DAYS` | `0` (forever) | Delete kits and cached stems older than this. |
+| `PORT` | `8765` | Port to listen on. |
+
+Put HTTPS in front of it (Caddy, a platform's load balancer, etc.). The browser extension works with a
+server too: set the address and password under Settings in its popup.
+
 ## API
 
 `teardown serve` exposes a small local API (used by the UI and extension):

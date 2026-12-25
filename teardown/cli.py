@@ -31,7 +31,7 @@ def main(argv=None):
 
     s = sub.add_parser("serve", help="run the web UI + extension endpoint")
     s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     s.add_argument("--library", type=Path, default=DEFAULT_LIBRARY)
     s.add_argument("--no-open", action="store_true", help="don't open the browser")
 

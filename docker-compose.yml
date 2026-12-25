@@ -1,10 +1,14 @@
+# Local: docker compose up --build   ->  http://127.0.0.1:8765
+# Server: set TEARDOWN_PASSWORD (required if the port is reachable from the internet).
 services:
   teardown:
     build: .
     ports:
       - "127.0.0.1:8765:8765"
+    environment:
+      TEARDOWN_PASSWORD: ${TEARDOWN_PASSWORD:-}
+      TEARDOWN_URL_IMPORT: ${TEARDOWN_URL_IMPORT:-1}
+      TEARDOWN_KEEP_DAYS: ${TEARDOWN_KEEP_DAYS:-0}
     volumes:
       - ${HOME}/Music/Teardown:/library
-      - teardown-models:/root/.cache
-volumes:
-  teardown-models:
+    restart: unless-stopped

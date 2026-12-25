@@ -1,6 +1,11 @@
 // Shared helpers for popup + background
 const DEFAULT_SERVER = "http://127.0.0.1:8765";
 
+async function authHeaders() {
+  const { password } = await chrome.storage.sync.get({ password: "" });
+  return password ? { Authorization: "Basic " + btoa("teardown:" + password) } : {};
+}
+
 async function getServer() {
   const { server } = await chrome.storage.sync.get({ server: DEFAULT_SERVER });
   return server.replace(/\/+$/, "");
@@ -10,7 +15,7 @@ async function sendUrl(url, title) {
   const server = await getServer();
   const r = await fetch(`${server}/api/jobs/url`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await authHeaders()) },
     body: JSON.stringify({ url, title: title || null, stems: true }),
   });
   const body = await r.json().catch(() => ({}));
